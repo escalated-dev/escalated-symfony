@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Controller\Admin;
 
 use Escalated\Symfony\Controller\UiController;
+use Escalated\Symfony\Mail\TicketMailSettings;
 use Escalated\Symfony\Rendering\UiRendererInterface;
 use Escalated\Symfony\Service\SettingsService;
 use Symfony\Component\HttpFoundation\Request;
@@ -17,6 +18,11 @@ use Symfony\Component\Routing\Attribute\Route;
  * address, kept in the settings store under `email_addresses` (a JSON list)
  * and `default_reply_address`. Like Laravel, they are stored only; outbound
  * mail keeps its configured sender.
+ *
+ * The page also carries the two ticket notification email switches
+ * (`notifyAgentsByEmail`, `notifyRequestersByEmail`), saved from
+ * `notify_agents_by_email` / `notify_requesters_by_email` only when the form
+ * sends them, so a form without them leaves them as they are.
  */
 #[Route('/admin/settings/email', name: 'escalated.admin.settings.email')]
 class EmailSettingsController extends UiController
@@ -26,6 +32,7 @@ class EmailSettingsController extends UiController
     public function __construct(
         private readonly UiRendererInterface $renderer,
         private readonly SettingsService $settings,
+        private readonly ?TicketMailSettings $ticketMail = null,
     ) {
     }
 
@@ -37,6 +44,8 @@ class EmailSettingsController extends UiController
         return $this->renderer->render('Escalated/Admin/Settings/EmailSettings', [
             'addresses' => $this->addresses(),
             'defaultReplyAddress' => $this->settings->get('default_reply_address', '') ?? '',
+            'notifyAgentsByEmail' => $this->ticketMail?->agents() ?? false,
+            'notifyRequestersByEmail' => $this->ticketMail?->requesters() ?? false,
         ]);
     }
 
@@ -113,6 +122,19 @@ class EmailSettingsController extends UiController
             }
         }
 
+        $switches = [];
+        foreach ([TicketMailSettings::AGENTS, TicketMailSettings::REQUESTERS] as $key) {
+            if (!\array_key_exists($key, $payload) || null === $payload[$key]) {
+                continue;
+            }
+            $value = TicketMailSettings::parse($payload[$key]);
+            if (null === $value) {
+                $errors[$key] = sprintf('The %s field must be true or false.', str_replace('_', ' ', $key));
+            } else {
+                $switches[$key] = $value;
+            }
+        }
+
         if ([] !== $errors) {
             return $this->invalid($request, $errors, 'escalated.admin.settings.email');
         }
@@ -120,6 +142,9 @@ class EmailSettingsController extends UiController
         $this->settings->set('email_addresses', (string) json_encode($normalized, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE));
         if (\is_string($reply)) {
             $this->settings->set('default_reply_address', trim($reply));
+        }
+        foreach ($switches as $key => $value) {
+            $this->settings->set($key, $value ? '1' : '0');
         }
 
         $this->addFlash('success', 'Email settings updated.');

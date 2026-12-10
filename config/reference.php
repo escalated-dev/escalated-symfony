@@ -1387,6 +1387,12 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         codes_per_mailbox_per_hour?: int|Param, // Verification codes one mailbox may receive per hour, across all clients. // Default: 10
  *         from_address?: scalar|Param|null, // From address of the code emails. Null uses the mailer default headers. // Default: null
  *     },
+ *     mail_domain?: scalar|Param|null, // Domain of the Message-ID and signed Reply-To (reply+{id}.{hmac8}@domain) headers on ticket notification email. Set it to the domain your inbound provider receives mail on, so replies reach the inbound webhook. Null uses escalated.localhost. // Default: null
+ *     notifications?: array{ // Ticket notification email (docs/getting-started.md, "Ticket notification email"). Admins can change both switches on the email settings page; a saved setting wins over these values.
+ *         agents_by_email?: bool|Param, // Email agents: a new ticket's assignee, the assignee and followers of a public reply, a newly assigned agent, and followers when the status changes. Internal notes are never emailed. // Default: false
+ *         requesters_by_email?: bool|Param, // Email the requester (the guest email, or the requester user): their new ticket, agents' public replies and status changes. Internal notes are never emailed. // Default: false
+ *         from_address?: scalar|Param|null, // From address of ticket notification email. Null uses the mailer default headers. // Default: null
+ *     },
  *     newsletters?: array{
  *         base_url?: scalar|Param|null, // Default: "http://localhost"
  *         default_from?: scalar|Param|null, // Default: null

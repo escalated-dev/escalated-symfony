@@ -1,0 +1,27 @@
+{% extends '@Escalated/email/base.html.twig' %}
+
+{% block content %}
+    <p>{% if recipient.name %}Hi {{ recipient.name }},{% else %}Hello,{% endif %}</p>
+
+    <p>{{ intro }}</p>
+
+    <p>
+        <strong>Reference:</strong> {{ ticket.reference }}<br>
+        <strong>Subject:</strong> {{ ticket.subject }}
+        {% if recipient.is_agent and kind in ['new_ticket', 'assigned'] %}<br><strong>Priority:</strong> {{ ticket.priority }}{% endif %}
+        {% if kind == 'status_changed' %}
+            {% if status.from %}<br><strong>From:</strong> {{ status.from }}{% endif %}
+            {% if status.to %}<br><strong>To:</strong> {{ status.to }}{% endif %}
+        {% endif %}
+    </p>
+
+    {% if message %}
+        <div style="padding: 16px; background-color: #f3f4f6; border-left: 4px solid {{ branding.primary_color|default('#4F46E5') }}; margin: 16px 0;">
+            {{ message|nl2br }}
+        </div>
+    {% endif %}
+
+    {% if url %}
+        <p><a href="{{ url }}" style="color: {{ branding.primary_color|default('#4F46E5') }};">View Ticket</a></p>
+    {% endif %}
+{% endblock %}

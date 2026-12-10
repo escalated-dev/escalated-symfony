@@ -376,6 +376,41 @@ class Configuration implements ConfigurationInterface
                         ->end()
                     ->end()
                 ->end()
+                ->scalarNode('mail_domain')
+                    ->defaultNull()
+                    ->info(
+                        'Domain of the Message-ID and signed Reply-To (reply+{id}.{hmac8}@domain) headers on ticket '
+                        .'notification email. Set it to the domain your inbound provider receives mail on, so replies '
+                        .'reach the inbound webhook. Null uses escalated.localhost.'
+                    )
+                ->end()
+                ->arrayNode('notifications')
+                    ->addDefaultsIfNotSet()
+                    ->info(
+                        'Ticket notification email (docs/getting-started.md, "Ticket notification email"). Admins can '
+                        .'change both switches on the email settings page; a saved setting wins over these values.'
+                    )
+                    ->children()
+                        ->booleanNode('agents_by_email')
+                            ->defaultFalse()
+                            ->info(
+                                'Email agents: a new ticket\'s assignee, the assignee and followers of a reply or internal '
+                                .'note, a newly assigned agent, and followers when the status changes.'
+                            )
+                        ->end()
+                        ->booleanNode('requesters_by_email')
+                            ->defaultFalse()
+                            ->info(
+                                'Email the requester (the guest email, or the requester user): their new ticket, '
+                                .'agents\' public replies and status changes. Internal notes never go to the requester.'
+                            )
+                        ->end()
+                        ->scalarNode('from_address')
+                            ->defaultNull()
+                            ->info('From address of ticket notification email. Null uses the mailer default headers.')
+                        ->end()
+                    ->end()
+                ->end()
                 ->arrayNode('newsletters')
                     ->addDefaultsIfNotSet()
                     ->children()

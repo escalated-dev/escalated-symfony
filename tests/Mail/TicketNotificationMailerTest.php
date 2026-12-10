@@ -140,12 +140,11 @@ final class TicketNotificationMailerTest extends TestCase
         self::assertSame('auto-generated', self::header($email, 'Auto-Submitted'));
     }
 
-    public function testAgentsAreToldWhoWroteAReplyOrNote(): void
+    public function testAgentsAreToldWhoWroteAReply(): void
     {
         $ticket = $this->ticket();
         $mailer = $this->mailer();
 
-        self::assertStringContainsString('Bob added an internal note.', (string) $mailer->build(TicketNotificationMailer::REPLY, $ticket, self::agent(), null, $this->reply($ticket, 'Internal', true), 'Bob')->getTextBody());
         self::assertStringContainsString('The customer replied to the ticket.', (string) $mailer->build(TicketNotificationMailer::REPLY, $ticket, self::agent(), null, $this->reply($ticket, 'Help', author: null), null, true)->getTextBody());
         self::assertStringContainsString('Bob replied to the ticket.', (string) $mailer->build(TicketNotificationMailer::REPLY, $ticket, self::agent(), null, $this->reply($ticket, 'Done'), 'Bob')->getTextBody());
     }

@@ -34,16 +34,17 @@ use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
  * SendStatusChangeNotification listeners:
  *
  *  - new ticket: the requester, and the assignee when the ticket starts assigned;
- *  - reply or internal note: the assignee and the followers, and for a reply
- *    an agent (or the system) wrote, the requester;
+ *  - public reply: the assignee and the followers, and for a reply an agent
+ *    (or the system) wrote, the requester;
  *  - assigned: the newly assigned agent;
  *  - status changed (resolved included): the requester and the followers.
  *
  * Mail to agents is behind `notify_agents_by_email` and mail to the requester
  * behind `notify_requesters_by_email` ({@see TicketMailSettings}); both are
  * off by default. Every recipient gets their own message. Nobody is mailed
- * about their own action, internal notes never reach the requester, and
- * nothing is sent while an import runs.
+ * about their own action and nothing is sent while an import runs. Internal
+ * notes are emailed to nobody: as in escalated-laravel, a note raises
+ * `note.created` for webhooks, plugins and workflows only.
  *
  * Events are collected while the request runs and the mail is sent on
  * terminate (HTTP and console), as webhooks and plugin events are: the ticket
@@ -91,7 +92,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
         if (ImportContext::isImporting()) {
             return;
         }
-        if (\in_array($event->triggerName, ['reply.created', 'note.created', 'ticket.assigned', 'ticket.status_changed'], true)) {
+        if (\in_array($event->triggerName, ['reply.created', 'ticket.assigned', 'ticket.status_changed'], true)) {
             $this->pending[] = [$event->triggerName, $event->ticket, $event->context];
         }
     }
@@ -127,7 +128,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
             try {
                 match ($name) {
                     'ticket.created' => $this->ticketCreated($ticket, $agents, $requesters),
-                    'reply.created', 'note.created' => $this->replyCreated($ticket, $context, $agents, $requesters),
+                    'reply.created' => $this->replyCreated($ticket, $context, $agents, $requesters),
                     'ticket.assigned' => $this->ticketAssigned($ticket, $context, $agents),
                     'ticket.status_changed' => $this->statusChanged($ticket, $context, $agents, $requesters),
                     default => null,
@@ -161,7 +162,8 @@ class TicketMailSubscriber implements EventSubscriberInterface
     {
         $id = $context['reply_id'] ?? null;
         $reply = null !== $id ? $this->em->find(Reply::class, $id) : null;
-        if (!$reply instanceof Reply || !\in_array($reply->getType(), ['reply', 'note'], true)) {
+        // Only public replies are mailed; an internal note emails nobody.
+        if (!$reply instanceof Reply || 'reply' !== $reply->getType() || $reply->isInternalNote()) {
             return;
         }
         // A live chat is answered in the chat, not by mail.
@@ -169,19 +171,18 @@ class TicketMailSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $internal = $reply->isInternalNote() || 'note' === $reply->getType();
         $author = $reply->getAuthorId();
         $requesterId = $ticket->getRequesterId();
         $fromCustomer = $this->isCustomerSide($reply);
 
         $to = [];
-        if ($requesters && !$internal && !$fromCustomer && !$ticket->isLiveChat() && !TicketMailRecipients::sameUser($author, $requesterId)) {
+        if ($requesters && !$fromCustomer && !$ticket->isLiveChat() && !TicketMailRecipients::sameUser($author, $requesterId)) {
             $to[] = $this->recipients->requester($ticket);
         }
         if ($agents) {
             $assignee = $ticket->getAssignedTo();
             $staff = [];
-            if (!TicketMailRecipients::sameUser($author, $assignee) && !($internal && TicketMailRecipients::sameUser($assignee, $requesterId))) {
+            if (!TicketMailRecipients::sameUser($author, $assignee)) {
                 $staff[] = $assignee;
             }
             foreach ($this->followers($ticket) as $follower) {

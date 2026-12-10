@@ -94,7 +94,6 @@ class TicketNotificationMailer
             throw new \InvalidArgumentException(sprintf('Unknown ticket notification "%s".', $kind));
         }
 
-        $internal = null !== $reply && ($reply->isInternalNote() || 'note' === $reply->getType());
         $context = [
             'kind' => $kind,
             'ticket' => [
@@ -104,7 +103,7 @@ class TicketNotificationMailer
                 'description' => self::plainText((string) $ticket->getDescription()),
             ],
             'recipient' => ['name' => $recipient->name, 'is_agent' => $recipient->isAgent],
-            'intro' => $this->intro($kind, $recipient, $internal, $fromCustomer, $authorName),
+            'intro' => $this->intro($kind, $recipient, $fromCustomer, $authorName),
             'message' => match ($kind) {
                 self::NEW_TICKET => self::plainText((string) $ticket->getDescription()),
                 self::REPLY => self::plainText(null !== $reply ? $reply->getBody() : ''),
@@ -157,14 +156,13 @@ class TicketNotificationMailer
         };
     }
 
-    private function intro(string $kind, TicketMailRecipient $recipient, bool $internal, bool $fromCustomer, ?string $authorName): string
+    private function intro(string $kind, TicketMailRecipient $recipient, bool $fromCustomer, ?string $authorName): string
     {
         return match ($kind) {
             self::NEW_TICKET => $recipient->isAgent
                 ? 'A new support ticket has been created.'
                 : 'We have received your request and will get back to you soon.',
             self::REPLY => match (true) {
-                $internal => null !== $authorName ? sprintf('%s added an internal note.', $authorName) : 'An internal note was added.',
                 $recipient->isAgent && $fromCustomer => 'The customer replied to the ticket.',
                 $recipient->isAgent => null !== $authorName ? sprintf('%s replied to the ticket.', $authorName) : 'A new reply was added to the ticket.',
                 default => 'A new reply has been added to your ticket.',

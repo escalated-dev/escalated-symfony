@@ -157,21 +157,22 @@ final class TicketNotificationMailTest extends EscalatedKernelTestCase
         self::assertStringContainsString('Still broken, here is a photo', (string) $sent[0]->getTextBody());
     }
 
-    public function testAnInternalNoteNeverReachesTheRequester(): void
+    /**
+     * As escalated-laravel: a note raises note.created for webhooks, plugins
+     * and workflows, and its reply mail listens to public replies only.
+     */
+    public function testAnInternalNoteEmailsNobody(): void
     {
         $this->bothOn();
         $ticket = $this->userTicket();
         $this->assignments()->assign($ticket, $this->agent->getId(), $this->agent->getId());
         $this->follow($ticket, $this->follower);
-        // The requester following their own ticket still gets no note.
         $this->follow($ticket, $this->customer);
         $this->sent();
 
         $this->tickets()->addReply($ticket, $this->otherAgent->getId(), 'Refund approved', true, TestUser::class);
 
-        $sent = $this->sent();
-        self::assertSame(['agent@example.test', 'follower@example.test'], self::addresses($sent));
-        self::assertStringContainsString('other@example.test added an internal note.', (string) $sent[0]->getTextBody());
+        self::assertSame([], $this->sent());
     }
 
     public function testAssignmentGoesToTheNewAssigneeUnlessTheyTookItThemselves(): void

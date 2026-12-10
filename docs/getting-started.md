@@ -146,13 +146,14 @@ Admins change both switches on the email settings page (`{route_prefix}/admin/se
 | Event | Agents switch | Requesters switch |
 | --- | --- | --- |
 | New ticket | its assignee, when it has one (not when the assignee is the requester) | the requester |
-| Reply or internal note | the assignee and the followers, never the author | an agent's or the system's public reply; never an internal note, never the requester's own reply |
+| Public reply | the assignee and the followers, never the author | an agent's or the system's reply, never the requester's own |
+| Internal note | nobody | nobody |
 | Assigned | the new assignee, unless they assigned it to themselves | |
 | Status changed (resolved included) | the followers, not the requester and not who changed it | the requester, unless they changed it |
 
 - The requester is the guest email when the ticket has one, else the requester user, else the ticket's contact. Host users' addresses come from `getEmail()` on `escalated.user_class` (or the requester's own class); a user without a valid address is skipped.
 - Every recipient gets their own message, and an address gets one message per event. Each message carries the ticket's threading headers (the new-ticket message is the thread's `Message-ID`; the others point at it with `In-Reply-To` / `References`; a reply also has its own `Message-ID`) and, with `inbound_secret` set, the signed Reply-To. All but replies written by a person are marked `Auto-Submitted: auto-generated`, so out-of-office replies do not answer them.
-- Replies during an active live chat are not mailed, and nothing is sent while an import runs.
+- Internal notes are never emailed, as in escalated-laravel: a note raises `note.created` for webhooks, plugins and workflows only. Replies during an active live chat are not mailed, and nothing is sent while an import runs.
 - Mail is sent on `kernel.terminate` / `console.terminate`, after the change is saved and the response sent, with `symfony/mailer` (`framework.mailer`). A failure is logged and never fails the action that caused it. Without a mailer nothing is sent.
 - Ticket links are absolute URLs to the agent or customer ticket page, and for a guest the guest portal page where they prove their email. Set `framework.router.default_uri` so links built from console commands use your domain. Links are left out when those routes are not registered.
 - The bodies are the Twig templates `@Escalated/email/ticket_notification.html.twig` and `ticket_notification.txt.twig`; override them in `templates/bundles/EscalatedBundle/email/`. Message bodies are shown as text, so no markup from a reply is rendered.

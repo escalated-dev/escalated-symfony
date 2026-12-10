@@ -394,15 +394,15 @@ class Configuration implements ConfigurationInterface
                         ->booleanNode('agents_by_email')
                             ->defaultFalse()
                             ->info(
-                                'Email agents: a new ticket\'s assignee, the assignee and followers of a reply or internal '
-                                .'note, a newly assigned agent, and followers when the status changes.'
+                                'Email agents: a new ticket\'s assignee, the assignee and followers of a public reply, a '
+                                .'newly assigned agent, and followers when the status changes. Internal notes are never emailed.'
                             )
                         ->end()
                         ->booleanNode('requesters_by_email')
                             ->defaultFalse()
                             ->info(
                                 'Email the requester (the guest email, or the requester user): their new ticket, '
-                                .'agents\' public replies and status changes. Internal notes never go to the requester.'
+                                .'agents\' public replies and status changes. Internal notes are never emailed.'
                             )
                         ->end()
                         ->scalarNode('from_address')

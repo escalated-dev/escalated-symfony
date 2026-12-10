@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Escalated\Symfony\Mail\SenderAuthentication;
+
 /**
  * Parses Mailgun's inbound webhook payload into an
  * {@see InboundMessage}.
@@ -29,6 +31,9 @@ namespace Escalated\Symfony\Mail\Inbound;
  */
 final class MailgunInboundParser implements InboundEmailParser
 {
+    /** Headers copied from message-headers into {@see InboundMessage::$headers}. */
+    private const KEPT_HEADERS = ['to', 'delivered-to', 'x-original-to', 'auto-submitted', 'precedence', 'x-autoreply', 'x-autorespond'];
+
     public function name(): string
     {
         return 'mailgun';
@@ -45,6 +50,8 @@ final class MailgunInboundParser implements InboundEmailParser
         $inReplyTo = self::field($rawPayload, 'In-Reply-To');
         $references = self::field($rawPayload, 'References');
 
+        $orderedHeaders = self::orderedHeaders(self::field($rawPayload, 'message-headers'));
+
         $headers = array_filter(
             [
                 'Message-ID' => $messageId,
@@ -53,6 +60,13 @@ final class MailgunInboundParser implements InboundEmailParser
             ],
             static fn ($v) => is_string($v) && '' !== $v,
         );
+        // The recipient and auto-reply headers from message-headers, first
+        // occurrence, for agent replies by email.
+        foreach ($orderedHeaders as [$name, $value]) {
+            if (\in_array(strtolower($name), self::KEPT_HEADERS, true)) {
+                $headers[$name] ??= $value;
+            }
+        }
 
         return new InboundMessage(
             fromEmail: (string) $fromEmail,
@@ -66,7 +80,29 @@ final class MailgunInboundParser implements InboundEmailParser
             references: self::blankToNull($references),
             headers: $headers,
             attachments: self::parseAttachments(self::field($rawPayload, 'attachments')),
+            authentication: SenderAuthentication::fromOrderedHeaders($orderedHeaders),
         );
+    }
+
+    /**
+     * message-headers as [name, value] pairs in message order, top first
+     * (Mailgun sends a JSON list of pairs). Sender authentication reads only
+     * the first Authentication-Results among them: it is the one the
+     * receiving server added, and later ones arrived with the message.
+     *
+     * @return list<array{0: string, 1: string}>
+     */
+    private static function orderedHeaders(?string $json): array
+    {
+        $decoded = null !== $json && '' !== $json ? json_decode($json, true) : null;
+        $ordered = [];
+        foreach (is_array($decoded) ? $decoded : [] as $header) {
+            if (is_array($header) && 2 === count($header) && is_scalar($header[0] ?? null) && is_scalar($header[1] ?? null)) {
+                $ordered[] = [(string) $header[0], (string) $header[1]];
+            }
+        }
+
+        return $ordered;
     }
 
     private static function field(array $payload, string $key): ?string

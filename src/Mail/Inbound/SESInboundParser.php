@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Escalated\Symfony\Mail\SenderAuthentication;
+
 /**
  * Parses AWS SES inbound mail delivered via SNS HTTP subscription.
  * SES receipt rules publish to an SNS topic; host apps subscribe
@@ -84,7 +86,30 @@ final class SESInboundParser implements InboundEmailParser
             references: $references,
             headers: $headers,
             attachments: [],
+            authentication: self::authentication($notification, $mail),
         );
+    }
+
+    /**
+     * Sender authentication from the SES receipt verdicts
+     * (receipt.spfVerdict / dkimVerdict / dmarcVerdict). The SNS
+     * notification is signed by AWS, so these are trusted; any
+     * Authentication-Results header inside the message is not read.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function authentication(array $notification, array $mail): ?array
+    {
+        $receipt = is_array($notification['receipt'] ?? null) ? $notification['receipt'] : [];
+
+        $dkimSignatures = [];
+        foreach (is_array($mail['headers'] ?? null) ? $mail['headers'] : [] as $header) {
+            if (is_array($header) && 0 === strcasecmp((string) ($header['name'] ?? ''), 'DKIM-Signature')) {
+                $dkimSignatures[] = (string) ($header['value'] ?? '');
+            }
+        }
+
+        return SenderAuthentication::fromSesReceipt($receipt, is_string($mail['source'] ?? null) ? $mail['source'] : null, $dkimSignatures);
     }
 
     /**

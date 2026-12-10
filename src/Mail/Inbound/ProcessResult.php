@@ -11,6 +11,8 @@ namespace Escalated\Symfony\Mail\Inbound;
  *   - InboundEmailService::OUTCOME_REPLIED_TO_EXISTING
  *   - InboundEmailService::OUTCOME_CREATED_NEW
  *   - InboundEmailService::OUTCOME_SKIPPED
+ *   - InboundEmailService::OUTCOME_REJECTED (an agent's emailed reply that
+ *     failed a check; {@see $rejectionReason} says which)
  */
 final class ProcessResult
 {
@@ -22,6 +24,7 @@ final class ProcessResult
         public readonly ?int $ticketId,
         public readonly ?int $replyId,
         public readonly array $pendingAttachmentDownloads,
+        public readonly ?string $rejectionReason = null,
     ) {
     }
 }

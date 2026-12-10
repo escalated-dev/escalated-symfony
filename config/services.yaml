@@ -112,6 +112,14 @@ services:
             $config: { id: 'escalated_two_factor', policy: 'fixed_window', limit: 5, interval: '1 minute' }
             $storage: '@escalated.two_factor.limiter_storage'
 
+    # Agent replies by email: rejection notices, at most 3 an hour per staff
+    # member (counters in the guest rate limit cache pool).
+    escalated.agent_replies.notice_limiter:
+        class: Symfony\Component\RateLimiter\RateLimiterFactory
+        arguments:
+            $config: { id: 'escalated_agent_reply_rejected', policy: 'fixed_window', limit: 3, interval: '1 hour' }
+            $storage: '@escalated.two_factor.limiter_storage'
+
     # Embedding the admin in the host's own admin panel (ADR
     # 2026-11-05-embeddable-admin): the `ui.embed` configuration, or its env
     # vars. Off by default.

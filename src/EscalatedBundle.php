@@ -41,6 +41,7 @@ class EscalatedBundle extends AbstractBundle
         $builder->setParameter('escalated.user_class', $config['user_class']);
         $builder->setParameter('escalated.route_prefix', $config['route_prefix']);
         $builder->setParameter('escalated.inbound_secret', (string) ($config['inbound_secret'] ?? ''));
+        $builder->setParameter('escalated.inbound_email', $config['inbound_email'] ?? []);
         $builder->setParameter('escalated.webhooks.allow_private_networks', (bool) ($config['webhooks']['allow_private_networks'] ?? false));
         $builder->setParameter('escalated.ui_enabled', $config['ui_enabled']);
         $builder->setParameter('escalated.enable_newsletters', $config['enable_newsletters']);

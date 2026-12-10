@@ -49,6 +49,7 @@ class EscalatedBundle extends AbstractBundle
         self::setEmbed($builder, $config['ui']['embed'] ?? []);
         self::setOptionalRoutes($builder, $config);
         self::setScheduling($builder, $config['scheduling'] ?? []);
+        self::setAi($builder, $config['ai'] ?? []);
         $this->aliasEntityManager($builder, $config['entity_manager'] ?? null);
 
         // Storage config
@@ -279,6 +280,35 @@ class EscalatedBundle extends AbstractBundle
         $builder->register(Scheduling\EscalatedScheduleProvider::class, Scheduling\EscalatedScheduleProvider::class)
             ->setArgument('$newsletters', '%escalated.enable_newsletters%')
             ->addTag('scheduler.schedule_provider', ['name' => Scheduling\EscalatedScheduleProvider::NAME]);
+    }
+
+    /**
+     * Parameters for Service\Ai\AiSettings and Service\Ai\AiAssist (docs/ai-assist.md):
+     * the config fallbacks of the `ai_*` admin settings, the config-only
+     * timeout and context limit, and the alias the rate limit's cache pool is
+     * injected through. `enabled` and `timeout` read ESCALATED_AI_ENABLED and
+     * ESCALATED_AI_TIMEOUT at runtime unless configured.
+     *
+     * @param array<string, mixed> $ai
+     */
+    public static function setAi(ContainerBuilder $builder, array $ai): void
+    {
+        $builder->setParameter('escalated.access.off', false);
+        $builder->setParameter('escalated.ai.default_timeout', 60);
+        $builder->setParameter('escalated.ai.enabled', $ai['enabled'] ?? '%env(bool:default:escalated.access.off:ESCALATED_AI_ENABLED)%');
+        $builder->setParameter('escalated.ai.timeout', $ai['timeout'] ?? '%env(int:default:escalated.ai.default_timeout:ESCALATED_AI_TIMEOUT)%');
+        $defaults = [];
+        foreach (['default_connection_id', 'feature_suggest_reply', 'feature_summarize', 'feature_rewrite', 'instructions',
+            'include_internal_notes', 'include_customer_email', 'knowledge_base', 'max_output_tokens', 'temperature',
+            'requests_per_minute', 'log_content'] as $key) {
+            if (\array_key_exists($key, $ai)) {
+                $defaults[$key] = $ai[$key];
+            }
+        }
+        $builder->setParameter('escalated.ai.defaults', $defaults);
+        $builder->setParameter('escalated.ai.max_context_characters', (int) ($ai['max_context_characters'] ?? 24000));
+        $builder->setParameter('escalated.ai.app_name', $ai['app_name'] ?? null);
+        $builder->setAlias('escalated.ai.cache', (string) ($ai['cache_pool'] ?? 'cache.app'));
     }
 
     public static function setTicketAccess(ContainerBuilder $builder, array $config): void

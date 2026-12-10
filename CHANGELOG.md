@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Upgrading
+- Run the migrations: `Version20261210000001` adds `{table_prefix}ai_connections` and `{table_prefix}ai_requests`. Nothing reads them while AI assist is off, which is the default.
+
+### Added
+- AI assist for agents (docs/ai-assist.md): Suggest reply, Summarize and Rewrite on the agent ticket page, using an OpenAI-compatible or Anthropic connection an admin adds under Admin > Settings > AI assist (`Escalated/Admin/Settings/AiAssist`). Off by default (`escalated.ai.enabled`, `ESCALATED_AI_ENABLED`); while off the routes answer 404 and nothing is sent anywhere. API keys are sealed at rest and never sent to the browser. The agent ticket page gets an `ai` prop (null while off). Provider calls use curl with timeouts and no redirects; no new Composer dependency.
+
 ## [0.3.13] - 2026-11-25
 
 ### Upgrading

@@ -58,6 +58,12 @@ services:
             - '../src/Plugin/PluginHttp.php'
             - '../src/Plugin/Bridge/JsonRpcClient.php'
             - '../src/Plugin/Bridge/BridgeException.php'
+            # AI assist values and exceptions, not services.
+            - '../src/Service/Ai/AiEndpoint.php'
+            - '../src/Service/Ai/AiResult.php'
+            - '../src/Service/Ai/AiResponse.php'
+            - '../src/Service/Ai/AiProviderException.php'
+            - '../src/Http/AiTransportException.php'
 
     # Install-level access switches (ADR 2026-10-29-configurable-access-features).
     Escalated\Symfony\Security\AccessFeatures:
@@ -244,6 +250,16 @@ services:
     # Outbound webhook HTTP transport (native curl; symfony/http-client is not a dependency)
     Escalated\Symfony\Http\WebhookHttpClientInterface:
         class: Escalated\Symfony\Http\CurlWebhookHttpClient
+
+    # AI assist (docs/ai-assist.md). Provider calls go through this one
+    # client: raw curl with timeouts and no redirects. Tests replace it.
+    Escalated\Symfony\Http\AiHttpClientInterface:
+        class: Escalated\Symfony\Http\CurlAiHttpClient
+
+    Escalated\Symfony\Service\Ai\AiSettings:
+        arguments:
+            $defaults: '%escalated.ai.defaults%'
+            $enabled: '%escalated.ai.enabled%'
 
     # Refuses webhook URLs on private or reserved networks, on save and on delivery.
     Escalated\Symfony\Http\WebhookUrlGuard:

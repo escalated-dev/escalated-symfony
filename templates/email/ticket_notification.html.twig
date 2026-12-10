@@ -1,6 +1,12 @@
 {% extends '@Escalated/email/base.html.twig' %}
 
 {% block content %}
+    {% if reply_marker|default(null) %}
+        <p style="color: #6b7280; font-size: 12px;">{{ reply_marker }}</p>
+    {% endif %}
+    {% if agent_reply_hint|default(false) %}
+        <p style="color: #6b7280; font-size: 12px;">Reply to this email to answer the customer, or start with #note for an internal note.</p>
+    {% endif %}
     <p>{% if recipient.name %}Hi {{ recipient.name }},{% else %}Hello,{% endif %}</p>
 
     <p>{{ intro }}</p>

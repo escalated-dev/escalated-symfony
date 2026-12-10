@@ -15,6 +15,7 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Routing\Exception\RouteNotFoundException;
 
 #[Route('/admin/settings', name: 'escalated.admin.settings.')]
 class SettingsController extends AbstractController
@@ -68,7 +69,32 @@ class SettingsController extends AbstractController
             'update_url' => $this->generateUrl('escalated.admin.settings.update'),
             // Whether the recurring jobs run; null when it cannot be told.
             'scheduler' => $this->scheduler?->status(),
+            // Settings that have a page of their own, linked from this one.
+            'setting_pages' => $this->settingPages(),
         ]);
+    }
+
+    /**
+     * Settings pages of their own, linked from the main settings page:
+     * `{key, label, description, url}`.
+     *
+     * @return list<array{key: string, label: string, description: string, url: string}>
+     */
+    private function settingPages(): array
+    {
+        $pages = [];
+
+        try {
+            $pages[] = [
+                'key' => 'mcp',
+                'label' => 'MCP server',
+                'description' => 'Let agents connect AI assistants such as Claude, Cursor or VS Code to work tickets as themselves.',
+                'url' => $this->generateUrl('escalated.admin.settings.mcp'),
+            ];
+        } catch (RouteNotFoundException) {
+        }
+
+        return $pages;
     }
 
     #[Route('', name: 'update', methods: ['POST', 'PUT'])]

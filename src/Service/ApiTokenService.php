@@ -41,6 +41,7 @@ class ApiTokenService
         string $name,
         array $abilities = ['*'],
         ?\DateTimeImmutable $expiresAt = null,
+        ?string $kind = null,
     ): array {
         $plainText = bin2hex(random_bytes(32));
 
@@ -49,7 +50,8 @@ class ApiTokenService
             ->setName($name)
             ->setToken(self::hash($plainText))
             ->setAbilities($this->sanitizeAbilities($abilities))
-            ->setExpiresAt($expiresAt);
+            ->setExpiresAt($expiresAt)
+            ->setKind($kind);
 
         $this->em->persist($token);
         $this->em->flush();

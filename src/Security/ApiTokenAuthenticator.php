@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Security;
 
+use Escalated\Symfony\Mcp\McpSettings;
 use Escalated\Symfony\Service\ApiTokenService;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -32,6 +33,7 @@ use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInt
  *                         authenticated a user (a signed-in session).
  *  - Unknown / revoked -> 401 "Invalid token."
  *  - Expired           -> 401 "Token has expired."
+ *  - An MCP token (kind `mcp`) on any route but the MCP endpoint -> 403.
  *  - Valid             -> places a PreAuthenticatedToken (roles derived from
  *                         the token's abilities) on the token storage for this
  *                         request only, and records throttled usage.
@@ -85,6 +87,15 @@ class ApiTokenAuthenticator
 
         if ($apiToken->isExpired()) {
             $event->setResponse(new JsonResponse(['message' => 'Token has expired.'], Response::HTTP_UNAUTHORIZED));
+
+            return;
+        }
+
+        // A token made on the "Connect an AI assistant" page works only on
+        // the MCP endpoint, so the assistant holding it cannot go around the
+        // admin's MCP settings through the rest of the API (docs/mcp.md).
+        if (McpSettings::TOKEN_KIND === $apiToken->getKind() && McpSettings::ENDPOINT_ROUTE !== $routeName) {
+            $event->setResponse(new JsonResponse(['message' => 'This token only works with the MCP endpoint.'], Response::HTTP_FORBIDDEN));
 
             return;
         }

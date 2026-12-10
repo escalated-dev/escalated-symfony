@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Upgrading
+- Run the migrations: `Version20261211000001` adds a nullable `kind` column to `{table_prefix}api_tokens`. Existing tokens keep a null kind and work as before.
+
+### Added
+- MCP server: agents can connect an AI assistant (Claude Code, Claude Desktop, Cursor, VS Code and other MCP clients) to work tickets as themselves, at `{route_prefix}/api/v1/mcp` (`escalated.api.mcp`; Streamable HTTP, stateless JSON-RPC 2.0, protocol revisions 2025-06-18 and 2025-03-26). Tools: `list_tickets`, `get_ticket`, `search_knowledge_base`, `list_canned_responses`, `add_internal_note`, `update_ticket` and, only when an admin allows it, `reply_to_customer`. Tools respect ticket visibility, department scoping, the ticket voters and roles & permissions, and write through the same services as the agent UI; replies and notes made this way carry `metadata.source = "mcp"`. Off by default: until an admin turns it on (Admin > Settings > MCP server, `Escalated/Admin/Settings/Mcp`; config fallback `escalated.mcp.*`, `ESCALATED_MCP_ENABLED`), the endpoint and the new agent routes answer 404. The endpoint needs a bearer token, refuses browser origins other than the app's own and `mcp.allowed_origins`, and allows `mcp.requests_per_minute` (default 60) requests a minute per token. See docs/mcp.md.
+- "Connect an AI assistant" agent page (`Escalated/Agent/ConnectAiAssistant`, `GET {route_prefix}/agent/ai-assistants`, `escalated.agent.mcp.*`): creates a token (kind `mcp`, ability `agent`, named `MCP: <name>`) shown once, lists the agent's connections with last-used times and revokes them. Its URL is shared to agents as `escalated.mcp_connect_url` while MCP is on. `Escalated/Admin/Settings` gets a `setting_pages` prop linking to the MCP settings.
+- `TicketService::addReply()` takes optional reply metadata, set before the reply is saved and its events fire. `ApiTokenService::createToken()` takes an optional token kind.
+
+### Changed
+- API tokens of kind `mcp` are refused (403) on every JSON API route but the MCP endpoint. No existing token has that kind.
+
 ## [0.3.13] - 2026-11-25
 
 ### Upgrading

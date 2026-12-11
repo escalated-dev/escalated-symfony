@@ -638,7 +638,7 @@ class TicketPresenter
         return $replies;
     }
 
-    private function replyAuthorName(Ticket $ticket, Reply $reply): string
+    public function replyAuthorName(Ticket $ticket, Reply $reply): string
     {
         $meta = $reply->getMetadata();
         if (\is_array($meta) && isset($meta['author_name']) && \is_string($meta['author_name']) && '' !== $meta['author_name']) {

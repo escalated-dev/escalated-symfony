@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Upgrading
+- No change is needed and no migration: ticket notification email is off until an admin turns it on (email settings page) or the host sets `escalated.notifications.agents_by_email` / `requesters_by_email`. Before turning it on, set `escalated.mail_domain` to your inbound domain and check that `framework.mailer` is configured.
+
+### Added
+- **Ticket notification email**, as escalated-laravel sends it (docs/getting-started.md, "Ticket notification email"). With `notify_agents_by_email` on: a new ticket's assignee, the assignee and followers of a public reply, a newly assigned agent, and followers when the status changes. With `notify_requesters_by_email` on: the requester (guest email or requester user) about their new ticket, agents' public replies and status changes, resolved included. Each recipient gets their own message with the ticket's threading headers and signed Reply-To; nobody is mailed about their own action; internal notes are never emailed to anyone (as in escalated-laravel, they only reach webhooks, plugins and workflows). The bundle sent no ticket mail before.
+- `escalated.mail_domain` (default `escalated.localhost`) for the `Message-ID` and signed Reply-To domain, and `escalated.notifications` (`agents_by_email`, `requesters_by_email`, `from_address`).
+- `Escalated/Admin/Settings/EmailSettings` gets the props `notifyAgentsByEmail` and `notifyRequestersByEmail`, saved from `notify_agents_by_email` / `notify_requesters_by_email` when the form sends them. The shared frontend page does not show them yet.
+- `ThreadingHeadersService::applyAnchor()` / `applyThread()`, which take the recipient (`TicketMailRecipient`), and `buildSignedReplyTo()` accepts one.
+
 ### Changed
 - **An inbound email reply now behaves like a reply in the portal**, as in escalated-laravel. `TicketService::addInboundEmailReply()` dispatches `reply.created` (context `reply_id`, `author_id`), so workflows with that trigger, webhooks, plugins and the assignee's and followers' in-app reply notifications now fire for emailed replies. A requester's emailed reply to a resolved or closed ticket reopens it (`ticket.status_changed` and `ticket.reopened`, caused by the requester user, or no one for a guest); a transition the ticket refuses is logged and the reply is kept. Nothing else about inbound mail changes.
 

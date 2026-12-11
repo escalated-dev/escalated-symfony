@@ -126,6 +126,39 @@ The adapter can also be sent as an `X-Escalated-Adapter` header.
 - Anything else (no match, or a sender who is not the requester) becomes a new ticket, so mail is never dropped and the matched ticket is left untouched. `From` can still be forged for the requester's own address, so also have your provider enforce SPF/DKIM/DMARC.
 - To support another provider, implement `Escalated\Symfony\Mail\Inbound\InboundEmailParser`. Autoconfigured services implementing it are registered automatically.
 
+### Ticket notification email (optional)
+
+Escalated can email agents and requesters about ticket activity, as escalated-laravel does. Nothing is sent until it is turned on: both switches default to off, so an existing install sends no new mail after upgrading.
+
+```yaml
+# config/packages/escalated.yaml
+escalated:
+    # The domain your inbound provider receives on, so the signed Reply-To
+    # (reply+{id}.{hmac8}@domain) reaches the inbound webhook above.
+    mail_domain: 'support.example.com'
+    notifications:
+        agents_by_email: false      # admin setting notify_agents_by_email wins
+        requesters_by_email: false  # admin setting notify_requesters_by_email wins
+        from_address: ~             # null: the mailer's default From
+```
+
+Admins change both switches on the email settings page (`{route_prefix}/admin/settings/email`, props `notifyAgentsByEmail` / `notifyRequestersByEmail`, fields `notify_agents_by_email` / `notify_requesters_by_email`). A saved setting wins over the configuration.
+
+| Event | Agents switch | Requesters switch |
+| --- | --- | --- |
+| New ticket | its assignee, when it has one (not when the assignee is the requester) | the requester |
+| Public reply | the assignee and the followers, never the author | an agent's or the system's reply, never the requester's own |
+| Internal note | nobody | nobody |
+| Assigned | the new assignee, unless they assigned it to themselves | |
+| Status changed (resolved included) | the followers, not the requester and not who changed it | the requester, unless they changed it |
+
+- The requester is the guest email when the ticket has one, else the requester user, else the ticket's contact. Host users' addresses come from `getEmail()` on `escalated.user_class` (or the requester's own class); a user without a valid address is skipped.
+- Every recipient gets their own message, and an address gets one message per event. Each message carries the ticket's threading headers (the new-ticket message is the thread's `Message-ID`; the others point at it with `In-Reply-To` / `References`; a reply also has its own `Message-ID`) and, with `inbound_secret` set, the signed Reply-To. All but replies written by a person are marked `Auto-Submitted: auto-generated`, so out-of-office replies do not answer them.
+- Internal notes are never emailed, as in escalated-laravel: a note raises `note.created` for webhooks, plugins and workflows only. Replies during an active live chat are not mailed, and nothing is sent while an import runs.
+- Mail is sent on `kernel.terminate` / `console.terminate`, after the change is saved and the response sent, with `symfony/mailer` (`framework.mailer`). A failure is logged and never fails the action that caused it. Without a mailer nothing is sent.
+- Ticket links are absolute URLs to the agent or customer ticket page, and for a guest the guest portal page where they prove their email. Set `framework.router.default_uri` so links built from console commands use your domain. Links are left out when those routes are not registered.
+- The bodies are the Twig templates `@Escalated/email/ticket_notification.html.twig` and `ticket_notification.txt.twig`; override them in `templates/bundles/EscalatedBundle/email/`. Message bodies are shown as text, so no markup from a reply is rendered.
+
 ### Outbound webhooks
 
 Webhook URLs must use `http` or `https` and point to a public address. This is checked when a webhook is saved and again on every delivery. Private, loopback, link-local and reserved addresses are refused, deliveries never follow redirects, and each request connects to the address that passed the check. To deliver to receivers on your own network on purpose:

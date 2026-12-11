@@ -49,6 +49,7 @@ class EscalatedBundle extends AbstractBundle
         self::setEmbed($builder, $config['ui']['embed'] ?? []);
         self::setOptionalRoutes($builder, $config);
         self::setScheduling($builder, $config['scheduling'] ?? []);
+        self::setAi($builder, $config['ai'] ?? []);
         self::setMcp($builder, $config['mcp'] ?? []);
         $this->aliasEntityManager($builder, $config['entity_manager'] ?? null);
 
@@ -73,6 +74,7 @@ class EscalatedBundle extends AbstractBundle
 
         self::setGuestRateLimit($builder, $config['guest_rate_limit']);
         self::setGuestAccess($builder, $config['guest_access']);
+        self::setNotifications($builder, $config);
 
         // Custom ticket actions (host-defined buttons)
         $builder->setParameter('escalated.ticket_actions', $config['ticket_actions'] ?? []);
@@ -283,6 +285,35 @@ class EscalatedBundle extends AbstractBundle
     }
 
     /**
+     * Parameters for Service\Ai\AiSettings and Service\Ai\AiAssist (docs/ai-assist.md):
+     * the config fallbacks of the `ai_*` admin settings, the config-only
+     * timeout and context limit, and the alias the rate limit's cache pool is
+     * injected through. `enabled` and `timeout` read ESCALATED_AI_ENABLED and
+     * ESCALATED_AI_TIMEOUT at runtime unless configured.
+     *
+     * @param array<string, mixed> $ai
+     */
+    public static function setAi(ContainerBuilder $builder, array $ai): void
+    {
+        $builder->setParameter('escalated.access.off', false);
+        $builder->setParameter('escalated.ai.default_timeout', 60);
+        $builder->setParameter('escalated.ai.enabled', $ai['enabled'] ?? '%env(bool:default:escalated.access.off:ESCALATED_AI_ENABLED)%');
+        $builder->setParameter('escalated.ai.timeout', $ai['timeout'] ?? '%env(int:default:escalated.ai.default_timeout:ESCALATED_AI_TIMEOUT)%');
+        $defaults = [];
+        foreach (['default_connection_id', 'feature_suggest_reply', 'feature_summarize', 'feature_rewrite', 'instructions',
+            'include_internal_notes', 'include_customer_email', 'knowledge_base', 'max_output_tokens', 'temperature',
+            'requests_per_minute', 'log_content'] as $key) {
+            if (\array_key_exists($key, $ai)) {
+                $defaults[$key] = $ai[$key];
+            }
+        }
+        $builder->setParameter('escalated.ai.defaults', $defaults);
+        $builder->setParameter('escalated.ai.max_context_characters', (int) ($ai['max_context_characters'] ?? 24000));
+        $builder->setParameter('escalated.ai.app_name', $ai['app_name'] ?? null);
+        $builder->setAlias('escalated.ai.cache', (string) ($ai['cache_pool'] ?? 'cache.app'));
+    }
+
+    /**
      * Parameters for Mcp\McpSettings and EventSubscriber\McpEndpointSubscriber
      * (docs/mcp.md), and the alias the rate limit's cache pool is injected
      * through. `enabled` reads ESCALATED_MCP_ENABLED at runtime unless
@@ -327,6 +358,20 @@ class EscalatedBundle extends AbstractBundle
     {
         foreach (['ttl_minutes', 'accept_legacy_tokens', 'codes_per_client_per_hour', 'codes_per_mailbox_per_hour', 'from_address'] as $key) {
             $builder->setParameter('escalated.guest_access.'.$key, $guestAccess[$key]);
+        }
+    }
+
+    /**
+     * Ticket notification email and the domain of its threading headers.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function setNotifications(ContainerBuilder $builder, array $config): void
+    {
+        $domain = $config['mail_domain'] ?? null;
+        $builder->setParameter('escalated.mail_domain', \is_string($domain) && '' !== trim($domain) ? trim($domain) : 'escalated.localhost');
+        foreach (['agents_by_email', 'requesters_by_email', 'from_address'] as $key) {
+            $builder->setParameter('escalated.notifications.'.$key, $config['notifications'][$key] ?? ('from_address' === $key ? null : false));
         }
     }
 

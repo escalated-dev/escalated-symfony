@@ -65,6 +65,8 @@ class InboundEmailService
                     $ticket->getRequesterClass(),
                 );
 
+            $this->reopenIfResolvedOrClosed($ticket);
+
             return new ProcessResult(
                 outcome: self::OUTCOME_REPLIED_TO_EXISTING,
                 ticketId: $ticket->getId(),
@@ -142,6 +144,28 @@ class InboundEmailService
         }
 
         return self::normalizeEmail((string) $requester->getEmail()) === $sender;
+    }
+
+    /**
+     * A requester answering a resolved or closed ticket by email reopens it,
+     * as escalated-laravel's InboundEmailService::addReplyToTicket() does. The
+     * requester user is the causer; a guest has none. A transition the ticket
+     * does not allow leaves it as it is.
+     */
+    private function reopenIfResolvedOrClosed(Ticket $ticket): void
+    {
+        if (!\in_array($ticket->getStatus(), [Ticket::STATUS_RESOLVED, Ticket::STATUS_CLOSED], true)) {
+            return;
+        }
+
+        try {
+            $this->tickets->reopen($ticket, null !== $ticket->getRequesterClass() ? $ticket->getRequesterId() : null);
+        } catch (\InvalidArgumentException $e) {
+            $this->logger->info(
+                '[InboundEmailService] Could not reopen ticket #{ticketId} from an inbound email reply: {reason}',
+                ['ticketId' => $ticket->getId(), 'status' => $ticket->getStatus(), 'reason' => $e->getMessage()]
+            );
+        }
     }
 
     private static function normalizeEmail(string $email): string

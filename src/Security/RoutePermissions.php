@@ -122,6 +122,11 @@ final class RoutePermissions
             // Bulk: per action, see requiredFor().
             'escalated.*.tickets.bulk' => ['ticket.view'],
 
+            // AI assist (docs/ai-assist.md): the answer only goes back to the
+            // agent's browser, so reading the ticket is enough.
+            'escalated.agent.tickets.ai.*' => ['ticket.view'],
+            'escalated.agent.ai.rewrite' => ['ticket.view'],
+
             'escalated.*.tickets.reply' => ['reply.create'],
             'escalated.*.tickets.note' => ['reply.create_internal'],
             'escalated.admin.side_conversations.*' => ['reply.create'],
@@ -203,6 +208,9 @@ final class RoutePermissions
             'escalated.admin.settings.index' => ['settings.view'],
             'escalated.admin.settings.update' => ['settings.manage'],
             'escalated.admin.settings.database.test' => ['settings.manage'],
+            'escalated.admin.settings.ai' => ['settings.view'],
+            'escalated.admin.settings.ai.usage' => ['settings.view'],
+            'escalated.admin.settings.ai.*' => ['settings.manage'],
             'escalated.admin.settings.mcp' => ['settings.view'],
             'escalated.admin.settings.mcp.update' => ['settings.manage'],
             'escalated.admin.settings.*.update' => ['settings.manage'],

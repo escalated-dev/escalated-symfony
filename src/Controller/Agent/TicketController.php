@@ -8,6 +8,7 @@ use Escalated\Symfony\Controller\TicketDeskController;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Event\TicketCustomActionTriggeredEvent;
 use Escalated\Symfony\Service\AgentInbox;
+use Escalated\Symfony\Service\Ai\AiSettings;
 use Escalated\Symfony\Service\TicketActionRegistry;
 use Escalated\Symfony\Service\TicketListFilters;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
@@ -28,11 +29,19 @@ class TicketController extends TicketDeskController
     private TicketActionRegistry $ticketActions;
     private EventDispatcherInterface $dispatcher;
     private AgentInbox $inbox;
+    private ?AiSettings $ai = null;
 
     #[Required]
     public function setInbox(AgentInbox $inbox): void
     {
         $this->inbox = $inbox;
+    }
+
+    /** AI assist (docs/ai-assist.md): the page's `ai` prop. */
+    #[Required]
+    public function setAiSettings(AiSettings $ai): void
+    {
+        $this->ai = $ai;
     }
 
     #[Required]
@@ -135,6 +144,7 @@ class TicketController extends TicketDeskController
             'customActions' => $this->customActionsForTicket($ticket, $this->getUser()),
             'queue' => $this->inbox->queueProp($queue),
             'inbox' => $this->inbox->summary($me, $queue),
+            'ai' => $this->ai?->pageProp(),
             ...$this->errorsProp($request),
         ]);
     }

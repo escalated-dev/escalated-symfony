@@ -58,6 +58,12 @@ services:
             - '../src/Plugin/PluginHttp.php'
             - '../src/Plugin/Bridge/JsonRpcClient.php'
             - '../src/Plugin/Bridge/BridgeException.php'
+            # AI assist values and exceptions, not services.
+            - '../src/Service/Ai/AiEndpoint.php'
+            - '../src/Service/Ai/AiResult.php'
+            - '../src/Service/Ai/AiResponse.php'
+            - '../src/Service/Ai/AiProviderException.php'
+            - '../src/Http/AiTransportException.php'
             # MCP errors, not services.
             - '../src/Mcp/JsonRpcException.php'
             - '../src/Mcp/ToolException.php'
@@ -218,6 +224,12 @@ services:
         arguments:
             $targetedSlas: '%escalated.targeted_slas%'
 
+    # Threading headers and the signed Reply-To on ticket notification email
+    # (escalated.mail_domain; $inboundSecret is bound above).
+    Escalated\Symfony\Mail\ThreadingHeadersService:
+        arguments:
+            $mailDomain: '%escalated.mail_domain%'
+
     # SlaService needs parameter injection
     Escalated\Symfony\Service\SlaService:
         arguments:
@@ -247,6 +259,16 @@ services:
     # Outbound webhook HTTP transport (native curl; symfony/http-client is not a dependency)
     Escalated\Symfony\Http\WebhookHttpClientInterface:
         class: Escalated\Symfony\Http\CurlWebhookHttpClient
+
+    # AI assist (docs/ai-assist.md). Provider calls go through this one
+    # client: raw curl with timeouts and no redirects. Tests replace it.
+    Escalated\Symfony\Http\AiHttpClientInterface:
+        class: Escalated\Symfony\Http\CurlAiHttpClient
+
+    Escalated\Symfony\Service\Ai\AiSettings:
+        arguments:
+            $defaults: '%escalated.ai.defaults%'
+            $enabled: '%escalated.ai.enabled%'
 
     # MCP server (docs/mcp.md).
     Escalated\Symfony\Mcp\McpSettings:

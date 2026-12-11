@@ -1,0 +1,30 @@
+{% autoescape false %}
+{% if recipient.name %}Hi {{ recipient.name }},{% else %}Hello,{% endif %}
+
+
+{{ intro }}
+
+Reference: {{ ticket.reference }}
+Subject: {{ ticket.subject }}
+{% if recipient.is_agent and kind in ['new_ticket', 'assigned'] %}
+Priority: {{ ticket.priority }}
+{% endif %}
+{% if kind == 'status_changed' %}
+{% if status.from %}
+From: {{ status.from }}
+{% endif %}
+{% if status.to %}
+To: {{ status.to }}
+{% endif %}
+{% endif %}
+{% if message %}
+
+{{ message }}
+{% endif %}
+{% if url %}
+
+View Ticket: {{ url }}
+{% endif %}
+
+{{ branding.company_name|default('Support') }}
+{% endautoescape %}

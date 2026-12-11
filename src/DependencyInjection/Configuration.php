@@ -304,6 +304,64 @@ class Configuration implements ConfigurationInterface
                         ->end()
                     ->end()
                 ->end()
+                ->arrayNode('ai')
+                    ->addDefaultsIfNotSet()
+                    ->info(
+                        'AI assist (docs/ai-assist.md): Suggest reply, Summarize and Rewrite on the agent ticket page, '
+                        .'using a provider connection an admin adds under Admin > Settings > AI assist. Off by default: '
+                        .'while it is off no AI route answers (404) and nothing is sent anywhere. Every key except '
+                        .'timeout, max_context_characters, app_name and cache_pool is also an admin setting (ai_<key>, '
+                        .'e.g. ai_enabled); a value saved in the admin wins, these are the fallbacks until one is saved.'
+                    )
+                    ->children()
+                        ->scalarNode('enabled')
+                            ->defaultNull()
+                            ->info('Master switch. Null reads ESCALATED_AI_ENABLED (default false).')
+                        ->end()
+                        ->integerNode('default_connection_id')->defaultNull()->end()
+                        ->booleanNode('feature_suggest_reply')->defaultTrue()->end()
+                        ->booleanNode('feature_summarize')->defaultTrue()->end()
+                        ->booleanNode('feature_rewrite')->defaultTrue()->end()
+                        ->scalarNode('instructions')
+                            ->defaultValue('')
+                            ->info('Added to every prompt: tone, company facts, sign-off rules.')
+                        ->end()
+                        ->booleanNode('include_internal_notes')->defaultFalse()->end()
+                        ->booleanNode('include_customer_email')->defaultFalse()->end()
+                        ->booleanNode('knowledge_base')
+                            ->defaultTrue()
+                            ->info('Up to 3 matching published articles in the suggest-reply context.')
+                        ->end()
+                        ->integerNode('max_output_tokens')->defaultValue(800)->min(16)->end()
+                        ->floatNode('temperature')->defaultValue(0.3)->min(0)->max(2)->end()
+                        ->integerNode('requests_per_minute')
+                            ->defaultValue(10)
+                            ->min(1)
+                            ->info('Per agent.')
+                        ->end()
+                        ->booleanNode('log_content')
+                            ->defaultFalse()
+                            ->info('Store prompt and response text in the usage log (sealed). Off keeps metadata only.')
+                        ->end()
+                        ->scalarNode('timeout')
+                            ->defaultNull()
+                            ->info('Seconds to wait for the provider. Null reads ESCALATED_AI_TIMEOUT (default 60).')
+                        ->end()
+                        ->integerNode('max_context_characters')
+                            ->defaultValue(24000)
+                            ->min(2000)
+                            ->info('Ticket context sent to the provider; the oldest messages are left out first.')
+                        ->end()
+                        ->scalarNode('app_name')
+                            ->defaultNull()
+                            ->info('Your help desk\'s name: in the prompt ("an agent at <name>") and in the X-Title header sent to OpenRouter.')
+                        ->end()
+                        ->scalarNode('cache_pool')
+                            ->defaultValue('cache.app')
+                            ->info('PSR-6 pool for the per-agent rate limit. Point it at a shared pool on more than one server.')
+                        ->end()
+                    ->end()
+                ->end()
                 ->arrayNode('mcp')
                     ->addDefaultsIfNotSet()
                     ->info(
@@ -415,6 +473,41 @@ class Configuration implements ConfigurationInterface
                         ->scalarNode('from_address')
                             ->defaultNull()
                             ->info('From address of the code emails. Null uses the mailer default headers.')
+                        ->end()
+                    ->end()
+                ->end()
+                ->scalarNode('mail_domain')
+                    ->defaultNull()
+                    ->info(
+                        'Domain of the Message-ID and signed Reply-To (reply+{id}.{hmac8}@domain) headers on ticket '
+                        .'notification email. Set it to the domain your inbound provider receives mail on, so replies '
+                        .'reach the inbound webhook. Null uses escalated.localhost.'
+                    )
+                ->end()
+                ->arrayNode('notifications')
+                    ->addDefaultsIfNotSet()
+                    ->info(
+                        'Ticket notification email (docs/getting-started.md, "Ticket notification email"). Admins can '
+                        .'change both switches on the email settings page; a saved setting wins over these values.'
+                    )
+                    ->children()
+                        ->booleanNode('agents_by_email')
+                            ->defaultFalse()
+                            ->info(
+                                'Email agents: a new ticket\'s assignee, the assignee and followers of a public reply, a '
+                                .'newly assigned agent, and followers when the status changes. Internal notes are never emailed.'
+                            )
+                        ->end()
+                        ->booleanNode('requesters_by_email')
+                            ->defaultFalse()
+                            ->info(
+                                'Email the requester (the guest email, or the requester user): their new ticket, '
+                                .'agents\' public replies and status changes. Internal notes are never emailed.'
+                            )
+                        ->end()
+                        ->scalarNode('from_address')
+                            ->defaultNull()
+                            ->info('From address of ticket notification email. Null uses the mailer default headers.')
                         ->end()
                     ->end()
                 ->end()

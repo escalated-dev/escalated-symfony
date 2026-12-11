@@ -13,6 +13,7 @@ use Escalated\Symfony\Mail\Inbound\InboundEmailService;
 use Escalated\Symfony\Mail\Inbound\InboundMessage;
 use Escalated\Symfony\Mail\Inbound\InboundRouter;
 use Escalated\Symfony\Service\TicketService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -83,6 +84,69 @@ class InboundEmailServiceTest extends TestCase
         $this->assertSame(42, $result->ticketId);
         $this->assertSame(202, $result->replyId);
         $this->assertSame([], $result->pendingAttachmentDownloads);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function resolvedOrClosed(): iterable
+    {
+        yield 'resolved' => [Ticket::STATUS_RESOLVED];
+        yield 'closed' => [Ticket::STATUS_CLOSED];
+    }
+
+    #[DataProvider('resolvedOrClosed')]
+    public function testAGuestReplyReopensAResolvedOrClosedTicket(string $status): void
+    {
+        $ticket = $this->ticket(42);
+        $ticket->setGuestEmail('customer@example.com')->setStatus($status);
+
+        $this->router->method('resolveTicket')->willReturn($ticket);
+        $this->tickets->method('addInboundEmailReply')->willReturn($this->reply(202));
+        $this->tickets->expects($this->once())->method('reopen')->with($ticket, null);
+
+        $result = (new InboundEmailService($this->router, $this->tickets))->process($this->message());
+
+        $this->assertSame(InboundEmailService::OUTCOME_REPLIED_TO_EXISTING, $result->outcome);
+    }
+
+    public function testARequesterUserReopensAsThemselves(): void
+    {
+        $ticket = $this->ticket(42);
+        $ticket->setRequesterId(7)->setRequesterClass(InboundRequesterStub::class)->setStatus(Ticket::STATUS_RESOLVED);
+
+        $this->router->method('resolveTicket')->willReturn($ticket);
+        $this->tickets->method('addInboundEmailReply')->willReturn($this->reply(202));
+        $this->tickets->expects($this->once())->method('reopen')->with($ticket, 7);
+
+        (new InboundEmailService($this->router, $this->tickets, null, $this->doctrineFinding(7, 'customer@example.com')))->process($this->message());
+    }
+
+    public function testAReplyToAnOpenTicketLeavesItsStatusAlone(): void
+    {
+        $ticket = $this->ticket(42);
+        $ticket->setGuestEmail('customer@example.com')->setStatus(Ticket::STATUS_WAITING_ON_CUSTOMER);
+
+        $this->router->method('resolveTicket')->willReturn($ticket);
+        $this->tickets->method('addInboundEmailReply')->willReturn($this->reply(202));
+        $this->tickets->expects($this->never())->method('reopen');
+
+        (new InboundEmailService($this->router, $this->tickets))->process($this->message());
+    }
+
+    public function testATransitionTheTicketRefusesStillKeepsTheReply(): void
+    {
+        $ticket = $this->ticket(42);
+        $ticket->setGuestEmail('customer@example.com')->setStatus(Ticket::STATUS_CLOSED);
+
+        $this->router->method('resolveTicket')->willReturn($ticket);
+        $this->tickets->expects($this->once())->method('addInboundEmailReply')->willReturn($this->reply(202));
+        $this->tickets->method('reopen')->willThrowException(new \InvalidArgumentException('Cannot transition'));
+
+        $result = (new InboundEmailService($this->router, $this->tickets))->process($this->message());
+
+        $this->assertSame(InboundEmailService::OUTCOME_REPLIED_TO_EXISTING, $result->outcome);
+        $this->assertSame(202, $result->replyId);
     }
 
     public function testAStrangerOnAMatchedThreadGetsANewTicket(): void

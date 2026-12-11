@@ -73,6 +73,7 @@ class EscalatedBundle extends AbstractBundle
 
         self::setGuestRateLimit($builder, $config['guest_rate_limit']);
         self::setGuestAccess($builder, $config['guest_access']);
+        self::setNotifications($builder, $config);
 
         // Custom ticket actions (host-defined buttons)
         $builder->setParameter('escalated.ticket_actions', $config['ticket_actions'] ?? []);
@@ -337,6 +338,20 @@ class EscalatedBundle extends AbstractBundle
     {
         foreach (['ttl_minutes', 'accept_legacy_tokens', 'codes_per_client_per_hour', 'codes_per_mailbox_per_hour', 'from_address'] as $key) {
             $builder->setParameter('escalated.guest_access.'.$key, $guestAccess[$key]);
+        }
+    }
+
+    /**
+     * Ticket notification email and the domain of its threading headers.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function setNotifications(ContainerBuilder $builder, array $config): void
+    {
+        $domain = $config['mail_domain'] ?? null;
+        $builder->setParameter('escalated.mail_domain', \is_string($domain) && '' !== trim($domain) ? trim($domain) : 'escalated.localhost');
+        foreach (['agents_by_email', 'requesters_by_email', 'from_address'] as $key) {
+            $builder->setParameter('escalated.notifications.'.$key, $config['notifications'][$key] ?? ('from_address' === $key ? null : false));
         }
     }
 

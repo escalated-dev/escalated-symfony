@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\InboundEmail;
 
+use Escalated\Symfony\Entity\AgentNotification;
 use Escalated\Symfony\Entity\Reply;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Mail\MessageIdUtil;
@@ -128,6 +129,59 @@ final class InboundReplySenderTest extends EscalatedWebTestCase
         self::assertCount(0, $this->repliesOn($ticket));
         $agentReplies = self::entityManager()->getRepository(Reply::class)->findBy(['authorId' => $agent->getId()]);
         self::assertCount(0, $agentReplies);
+    }
+
+    /**
+     * As escalated-laravel's InboundEmailService::addReplyToTicket(): the
+     * requester answering a resolved or closed ticket by email reopens it.
+     */
+    public function testTheRequesterReplyingToAResolvedOrClosedTicketReopensIt(): void
+    {
+        $client = $this->client();
+
+        foreach ([Ticket::STATUS_RESOLVED, Ticket::STATUS_CLOSED] as $status) {
+            $ticket = $this->guestTicket('alice@example.com', $status);
+
+            $body = $this->deliver($client, 'alice@example.com', $this->signedAddress($ticket));
+
+            self::assertSame('matched', $body['status']);
+            self::entityManager()->clear();
+            $reloaded = self::entityManager()->getRepository(Ticket::class)->find($ticket->getId());
+            self::assertInstanceOf(Ticket::class, $reloaded);
+            self::assertSame(Ticket::STATUS_REOPENED, $reloaded->getStatus(), $status);
+            self::assertNull($reloaded->getResolvedAt());
+            self::assertNull($reloaded->getClosedAt());
+        }
+    }
+
+    public function testAReplyToAnOpenTicketLeavesItsStatusAlone(): void
+    {
+        $client = $this->client();
+        $ticket = $this->guestTicket('alice@example.com', Ticket::STATUS_WAITING_ON_CUSTOMER);
+
+        $this->deliver($client, 'alice@example.com', $this->signedAddress($ticket));
+
+        self::entityManager()->clear();
+        self::assertSame(Ticket::STATUS_WAITING_ON_CUSTOMER, self::entityManager()->getRepository(Ticket::class)->find($ticket->getId())?->getStatus());
+    }
+
+    /**
+     * An emailed reply raises `reply.created` as a reply in the portal does,
+     * so the assignee gets the in-app reply notification.
+     */
+    public function testAnEmailedReplyIsAnnouncedAsAPortalReplyIs(): void
+    {
+        $client = $this->client();
+        $agent = $this->user('agent@example.com');
+        $ticket = $this->guestTicket('alice@example.com');
+        $ticket->setAssignedTo((int) $agent->getId());
+        self::entityManager()->flush();
+
+        $this->deliver($client, 'alice@example.com', $this->signedAddress($ticket));
+
+        $notifications = self::entityManager()->getRepository(AgentNotification::class)->findBy(['userId' => $agent->getId()]);
+        self::assertCount(1, $notifications);
+        self::assertSame('ticket_reply', $notifications[0]->getType());
     }
 
     private function client(): KernelBrowser

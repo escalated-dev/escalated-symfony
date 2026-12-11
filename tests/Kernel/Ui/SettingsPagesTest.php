@@ -230,7 +230,7 @@ final class SettingsPagesTest extends EscalatedWebTestCase
     {
         $this->boot();
 
-        self::assertSame(['component' => 'Escalated/Admin/Settings/EmailSettings', 'props' => ['addresses' => [], 'defaultReplyAddress' => '']], $this->only($this->visit('/support/admin/settings/email'), ['addresses', 'defaultReplyAddress']));
+        self::assertSame(['component' => 'Escalated/Admin/Settings/EmailSettings', 'props' => ['addresses' => [], 'defaultReplyAddress' => '', 'notifyAgentsByEmail' => false, 'notifyRequestersByEmail' => false]], $this->only($this->visit('/support/admin/settings/email'), ['addresses', 'defaultReplyAddress', 'notifyAgentsByEmail', 'notifyRequestersByEmail']));
 
         $this->send('POST', '/support/admin/settings/email', [
             'addresses' => [
@@ -277,6 +277,32 @@ final class SettingsPagesTest extends EscalatedWebTestCase
         self::assertSame(['addresses'], array_keys($this->lastErrors()));
         self::assertNull($this->settings()->get('email_addresses'));
         self::assertNull($this->settings()->get('default_reply_address'));
+    }
+
+    public function testEmailSettingsCarryTheTicketNotificationSwitches(): void
+    {
+        $this->boot(['notifications' => ['requesters_by_email' => true]]);
+
+        // The configuration is shown until an admin saves a setting.
+        $page = $this->visit('/support/admin/settings/email');
+        self::assertFalse($page['props']['notifyAgentsByEmail']);
+        self::assertTrue($page['props']['notifyRequestersByEmail']);
+
+        $this->send('POST', '/support/admin/settings/email', ['addresses' => [], 'notify_agents_by_email' => true, 'notify_requesters_by_email' => '0']);
+        self::assertResponseRedirects('/support/admin/settings/email', 303);
+        self::assertSame('1', $this->settings()->get('notify_agents_by_email'));
+        self::assertSame('0', $this->settings()->get('notify_requesters_by_email'));
+        $page = $this->visit('/support/admin/settings/email');
+        self::assertTrue($page['props']['notifyAgentsByEmail']);
+        self::assertFalse($page['props']['notifyRequestersByEmail']);
+
+        // A form without the switches leaves them as they are.
+        $this->send('POST', '/support/admin/settings/email', ['addresses' => []]);
+        self::assertSame('1', $this->settings()->get('notify_agents_by_email'));
+
+        $this->send('POST', '/support/admin/settings/email', ['addresses' => [], 'notify_agents_by_email' => 'sometimes']);
+        self::assertSame(['notify_agents_by_email'], array_keys($this->lastErrors()));
+        self::assertSame('1', $this->settings()->get('notify_agents_by_email'));
     }
 
     public function testPublicTicketsRenderAndSaveEachMode(): void

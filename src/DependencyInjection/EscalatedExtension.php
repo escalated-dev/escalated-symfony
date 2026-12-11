@@ -68,7 +68,7 @@ class EscalatedExtension extends Extension implements PrependExtensionInterface
         $container->setParameter('escalated.plugins.sdk.runtime_cwd', $config['plugins']['sdk']['runtime_cwd'] ?? '%kernel.project_dir%');
         $container->registerForAutoconfiguration(\Escalated\Symfony\Plugin\PluginInterface::class)->addTag('escalated.plugin');
 
-        $container->setParameter('escalated.mail_domain', $config['mail_domain'] ?? 'escalated.localhost');
+        EscalatedBundle::setNotifications($container, $config);
     }
 
     public function prepend(ContainerBuilder $container): void

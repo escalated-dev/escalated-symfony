@@ -251,4 +251,28 @@ class TicketServiceTest extends TestCase
         $this->assertTrue($reply->isInternalNote());
         $this->assertSame('note', $reply->getType());
     }
+
+    public function testAnInboundEmailReplyDispatchesReplyCreatedAsTheUiPathDoes(): void
+    {
+        $ticket = new Ticket();
+        $ticket->setSubject('Test');
+
+        $dispatched = [];
+        $this->dispatcher->method('dispatch')
+            ->willReturnCallback(function ($event) use (&$dispatched) {
+                $dispatched[] = [$event->triggerName, $event->context];
+
+                return $event;
+            });
+
+        $guest = $this->service->addInboundEmailReply($ticket, 'Guest by email');
+        $user = $this->service->addInboundEmailReply($ticket, 'Requester by email', 42, 'App\\Entity\\User');
+
+        $this->assertSame([
+            ['reply.created', ['reply_id' => $guest->getId(), 'author_id' => null]],
+            ['reply.created', ['reply_id' => $user->getId(), 'author_id' => 42]],
+        ], $dispatched);
+        $this->assertSame('inbound_email', $guest->getAuthorClass());
+        $this->assertFalse($user->isInternalNote());
+    }
 }

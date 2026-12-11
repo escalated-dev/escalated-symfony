@@ -11,6 +11,9 @@
 - `Escalated/Admin/Settings/EmailSettings` gets the props `notifyAgentsByEmail` and `notifyRequestersByEmail`, saved from `notify_agents_by_email` / `notify_requesters_by_email` when the form sends them. The shared frontend page does not show them yet.
 - `ThreadingHeadersService::applyAnchor()` / `applyThread()`, which take the recipient (`TicketMailRecipient`), and `buildSignedReplyTo()` accepts one.
 
+### Changed
+- **An inbound email reply now behaves like a reply in the portal**, as in escalated-laravel. `TicketService::addInboundEmailReply()` dispatches `reply.created` (context `reply_id`, `author_id`), so workflows with that trigger, webhooks, plugins and the assignee's and followers' in-app reply notifications now fire for emailed replies. A requester's emailed reply to a resolved or closed ticket reopens it (`ticket.status_changed` and `ticket.reopened`, caused by the requester user, or no one for a guest); a transition the ticket refuses is logged and the reply is kept. Nothing else about inbound mail changes.
+
 ## [0.3.13] - 2026-11-25
 
 ### Upgrading

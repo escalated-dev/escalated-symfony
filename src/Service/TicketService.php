@@ -340,6 +340,10 @@ class TicketService
      * {@code $authorClass}); a guest reply has no author id and its
      * {@code authorClass} is tagged {@code "inbound_email"} so consumers
      * can tell it from agent/customer replies.
+     *
+     * Like {@see addReply()}, it dispatches `reply.created`, so workflows,
+     * webhooks, plugins and agents' notifications see an emailed reply as
+     * they see one posted in the portal.
      */
     public function addInboundEmailReply(
         Ticket $ticket,
@@ -361,6 +365,12 @@ class TicketService
         $this->em->flush();
 
         $this->logActivity($ticket, TicketActivity::TYPE_REPLIED, $authorId);
+
+        $this->dispatcher->dispatch(new TicketWorkflowEvent(
+            'reply.created',
+            $ticket,
+            ['reply_id' => $reply->getId(), 'author_id' => $authorId],
+        ));
 
         return $reply;
     }

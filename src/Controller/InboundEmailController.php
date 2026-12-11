@@ -75,11 +75,12 @@ final class InboundEmailController extends AbstractController
 
         $result = $this->service->process($message);
 
-        return new JsonResponse([
+        $response = [
             'status' => match ($result->outcome) {
                 InboundEmailService::OUTCOME_REPLIED_TO_EXISTING => 'matched',
                 InboundEmailService::OUTCOME_CREATED_NEW => 'created',
                 InboundEmailService::OUTCOME_SKIPPED => 'skipped',
+                InboundEmailService::OUTCOME_REJECTED => 'rejected',
                 default => 'unknown',
             },
             'outcome' => $result->outcome,
@@ -94,7 +95,13 @@ final class InboundEmailController extends AbstractController
                 ],
                 $result->pendingAttachmentDownloads,
             ),
-        ], JsonResponse::HTTP_ACCEPTED);
+        ];
+        // Why an agent's emailed reply was refused (agent replies by email).
+        if (null !== $result->rejectionReason) {
+            $response['reason'] = $result->rejectionReason;
+        }
+
+        return new JsonResponse($response, JsonResponse::HTTP_ACCEPTED);
     }
 
     private function findParser(string $adapter): ?InboundEmailParser

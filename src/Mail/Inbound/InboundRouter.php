@@ -81,6 +81,17 @@ class InboundRouter
     }
 
     /**
+     * The ticket with this id, or null. Used for a verified agent reply
+     * address, which names its ticket.
+     */
+    public function findTicket(int $ticketId): ?Ticket
+    {
+        $ticket = $this->ticketRepository->find($ticketId);
+
+        return $ticket instanceof Ticket ? $ticket : null;
+    }
+
+    /**
      * Return every candidate Message-ID from the inbound headers in
      * the order the mail client sent them.
      *

@@ -23,6 +23,11 @@ use Twig\Environment;
  * Reply-To. All but replies written by a person are marked
  * `Auto-Submitted: auto-generated`.
  *
+ * While agent replies by email (or requester quote stripping) are on, every
+ * message starts with the marker line `##- Reply above this line -##`, and a
+ * staff member's copy that carries their own Reply-To says they can answer
+ * by email or start with #note for an internal note.
+ *
  * The HTML and text bodies are the Twig templates
  * `@Escalated/email/ticket_notification.html.twig` and `.txt.twig`; a host
  * overrides them the usual way (templates/bundles/EscalatedBundle/email/).
@@ -112,6 +117,10 @@ class TicketNotificationMailer
             'status' => ['from' => $status['from'] ?? null, 'to' => $status['to'] ?? null],
             'url' => $url,
             'branding' => $this->branding->toArray(),
+            // Agent replies by email: the line quoted history is cut at, and
+            // for a staff copy with their own Reply-To, how to answer.
+            'reply_marker' => $this->threading->replyMarkerEnabled() ? QuotedReply::markerLine() : null,
+            'agent_reply_hint' => $this->threading->usesAgentReplyAddress($ticket, $recipient),
         ];
 
         $email = (new Email())

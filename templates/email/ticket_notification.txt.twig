@@ -1,4 +1,12 @@
 {% autoescape false %}
+{% if reply_marker|default(null) %}
+{{ reply_marker }}
+
+{% endif %}
+{% if agent_reply_hint|default(false) %}
+Reply to this email to answer the customer, or start with #note for an internal note.
+
+{% endif %}
 {% if recipient.name %}Hi {{ recipient.name }},{% else %}Hello,{% endif %}
 
 

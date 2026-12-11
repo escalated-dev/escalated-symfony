@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Escalated\Symfony\Mail\SenderAuthentication;
+
 /**
  * Parses Postmark's inbound webhook payload into an
  * {@see InboundMessage}. Postmark POSTs a JSON body with
@@ -52,7 +54,29 @@ final class PostmarkInboundParser implements InboundEmailParser
             references: $headers['References'] ?? null,
             headers: $headers,
             attachments: self::extractAttachments($rawPayload),
+            authentication: self::authentication($rawPayload),
         );
+    }
+
+    /**
+     * Sender authentication from the first Authentication-Results header
+     * in Postmark's Headers array, which lists the message's headers top
+     * first. Only that one is read: it is the one the receiving server
+     * added, and later ones arrived with the message. It still counts only
+     * once its authserv-id is trusted (agent replies by email).
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function authentication(array $payload): ?array
+    {
+        $ordered = [];
+        foreach (is_array($payload['Headers'] ?? null) ? $payload['Headers'] : [] as $header) {
+            if (is_array($header) && is_scalar($header['Name'] ?? null) && is_scalar($header['Value'] ?? null)) {
+                $ordered[] = [(string) $header['Name'], (string) $header['Value']];
+            }
+        }
+
+        return SenderAuthentication::fromOrderedHeaders($ordered);
     }
 
     private static function firstToEmail(array $payload): ?string

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Mail;
 
 use Escalated\Symfony\Entity\Ticket;
+use Escalated\Symfony\Mail\Inbound\AgentReplyAccess;
 use Symfony\Component\Mime\Email;
 
 /**
@@ -15,12 +16,19 @@ use Symfony\Component\Mime\Email;
  *
  * Delegates to {@see MessageIdUtil} so the format matches the canonical
  * NestJS reference across all Escalated frameworks.
+ *
+ * While agent replies by email are on ({@see InboundEmailSettings}), a staff
+ * recipient who is not the ticket's requester gets a Reply-To bound to them
+ * ({@see MessageIdUtil::buildAgentReplyTo()}); everyone else, and everyone
+ * while the option is off, gets the ticket's Reply-To.
  */
 class ThreadingHeadersService
 {
     public function __construct(
         private readonly string $mailDomain = 'escalated.localhost',
         private readonly string $inboundSecret = '',
+        private readonly ?InboundEmailSettings $inboundSettings = null,
+        private readonly ?AgentReplyAccess $agentAccess = null,
     ) {
     }
 
@@ -50,8 +58,8 @@ class ThreadingHeadersService
      * independently of the Message-ID chain.
      *
      * Ticket notification email passes the one person the message goes to,
-     * so the address can be bound to its recipient (an agent answering by
-     * email). Today every recipient gets the ticket's address.
+     * so the address can be bound to its recipient: a staff member gets
+     * their own address while agent replies by email are on.
      */
     public function buildSignedReplyTo(Ticket $ticket, ?TicketMailRecipient $recipient = null): ?string
     {
@@ -59,7 +67,7 @@ class ThreadingHeadersService
             return null;
         }
 
-        return MessageIdUtil::buildReplyTo(
+        return $this->agentReplyAddress($ticket, $recipient) ?? MessageIdUtil::buildReplyTo(
             (int) $ticket->getId(),
             $this->inboundSecret,
             $this->mailDomain
@@ -144,6 +152,45 @@ class ThreadingHeadersService
         }
 
         return $email;
+    }
+
+    /**
+     * Whether this recipient's copy carries an agent Reply-To, so a reply
+     * from their mailbox posts on the ticket as them.
+     */
+    public function usesAgentReplyAddress(Ticket $ticket, ?TicketMailRecipient $recipient): bool
+    {
+        return null !== $this->agentReplyAddress($ticket, $recipient);
+    }
+
+    /**
+     * Whether notifications carry the "reply above this line" marker: only
+     * while something cuts at it (agent replies, or requester stripping).
+     */
+    public function replyMarkerEnabled(): bool
+    {
+        return null !== $this->inboundSettings && '' !== $this->inboundSecret && $this->inboundSettings->replyMarkerEnabled();
+    }
+
+    /**
+     * The agent Reply-To for a staff recipient who is not the ticket's
+     * requester, or null for anyone else or while the option is off.
+     */
+    private function agentReplyAddress(Ticket $ticket, ?TicketMailRecipient $recipient): ?string
+    {
+        if ('' === $this->inboundSecret || null === $recipient || !$recipient->isAgent
+            || null === $this->inboundSettings || !$this->inboundSettings->agentRepliesEnabled()) {
+            return null;
+        }
+        $userId = $recipient->userId;
+        if (!TicketMailRecipients::isUser($userId) || TicketMailRecipients::sameUser($userId, $ticket->getRequesterId())) {
+            return null;
+        }
+        if (null === $this->agentAccess || !$this->agentAccess->isStaffId($userId)) {
+            return null;
+        }
+
+        return MessageIdUtil::buildAgentReplyTo((int) $ticket->getId(), $userId, $this->inboundSecret, $this->mailDomain);
     }
 
     private function applyReplyTo(Email $email, Ticket $ticket, ?TicketMailRecipient $recipient): void

@@ -260,6 +260,18 @@ final class TicketAccess implements ResetInterface
         return array_values(array_filter(\Escalated\Symfony\Service\FollowerRecipients::resolve($ids, $exclude), fn ($id) => $this->canReceive($ticket, $id)));
     }
 
+    /**
+     * The host user with this key, or null when there is none (or the
+     * entity's key does not match it exactly). For checks made with no one
+     * signed in, such as a staff member's reply by email.
+     */
+    public function findUser(int|string $id): ?UserInterface
+    {
+        $user = $this->loadUser($id);
+
+        return null !== $user && (string) $this->keys->resolve($user) === (string) $id ? $user : null;
+    }
+
     private function loadUser(int|string $id): ?UserInterface
     {
         if (null !== $this->userResolver) {

@@ -40,6 +40,7 @@ class EscalatedExtension extends Extension implements PrependExtensionInterface
         EscalatedBundle::setOptionalRoutes($container, $config);
         EscalatedBundle::setScheduling($container, $config['scheduling'] ?? []);
         EscalatedBundle::setAi($container, $config['ai'] ?? []);
+        EscalatedBundle::setMcp($container, $config['mcp'] ?? []);
         foreach ($config['newsletters'] as $key => $value) {
             $container->setParameter('escalated.newsletters.'.$key, $value);
         }

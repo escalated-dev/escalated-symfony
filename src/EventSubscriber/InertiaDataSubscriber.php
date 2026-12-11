@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Embed\AdminNavigation;
 use Escalated\Symfony\Embed\EmbedConfig;
 use Escalated\Symfony\Entity\AgentProfile;
+use Escalated\Symfony\Mcp\McpSettings;
 use Escalated\Symfony\Plugin\PluginRegistry;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\EnsureAdminVoter;
@@ -43,6 +44,7 @@ class InertiaDataSubscriber implements EventSubscriberInterface
         private readonly ?EmbedConfig $embed = null,
         private readonly ?AdminNavigation $navigation = null,
         private readonly ?AgentPanel $agentPanel = null,
+        private readonly ?McpSettings $mcp = null,
     ) {
     }
 
@@ -111,6 +113,19 @@ class InertiaDataSubscriber implements EventSubscriberInterface
                 }
             } catch (\Throwable) {
                 // The agent panel tables may not exist yet.
+            }
+        }
+
+        // The agent's "Connect an AI assistant" page (docs/mcp.md), linked
+        // from the agent rail while an admin has the MCP server on.
+        if ($isAgent && $user instanceof UserInterface && null !== $this->mcp) {
+            try {
+                $url = $this->mcp->enabled() ? $this->mcp->connectUrl() : null;
+                if (null !== $url) {
+                    $data['mcp_connect_url'] = $url;
+                }
+            } catch (\Throwable) {
+                // The settings table may not exist yet.
             }
         }
 

@@ -44,6 +44,14 @@ class ApiToken
     #[ORM\Column(type: Types::JSON, nullable: true)]
     private ?array $abilities = null;
 
+    /**
+     * What made the token: null for a staff API token, `mcp` for one an agent
+     * made on the "Connect an AI assistant" page, which works only on the MCP
+     * endpoint (docs/mcp.md).
+     */
+    #[ORM\Column(type: Types::STRING, length: 32, nullable: true)]
+    private ?string $kind = null;
+
     #[ORM\Column(name: 'last_used_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $lastUsedAt = null;
 
@@ -148,6 +156,18 @@ class ApiToken
     public function setAbilities(?array $abilities): self
     {
         $this->abilities = $abilities;
+
+        return $this;
+    }
+
+    public function getKind(): ?string
+    {
+        return $this->kind;
+    }
+
+    public function setKind(?string $kind): self
+    {
+        $this->kind = $kind;
 
         return $this;
     }

@@ -64,6 +64,9 @@ services:
             - '../src/Service/Ai/AiResponse.php'
             - '../src/Service/Ai/AiProviderException.php'
             - '../src/Http/AiTransportException.php'
+            # MCP errors, not services.
+            - '../src/Mcp/JsonRpcException.php'
+            - '../src/Mcp/ToolException.php'
 
     # Install-level access switches (ADR 2026-10-29-configurable-access-features).
     Escalated\Symfony\Security\AccessFeatures:
@@ -266,6 +269,13 @@ services:
         arguments:
             $defaults: '%escalated.ai.defaults%'
             $enabled: '%escalated.ai.enabled%'
+
+    # MCP server (docs/mcp.md).
+    Escalated\Symfony\Mcp\McpSettings:
+        arguments:
+            $enabled: '%escalated.mcp.enabled%'
+            $allowCustomerReplies: '%escalated.mcp.allow_customer_replies%'
+            $allowTicketUpdates: '%escalated.mcp.allow_ticket_updates%'
 
     # Refuses webhook URLs on private or reserved networks, on save and on delivery.
     Escalated\Symfony\Http\WebhookUrlGuard:

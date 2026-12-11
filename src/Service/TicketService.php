@@ -301,10 +301,17 @@ class TicketService
     /**
      * Add a reply to a ticket.
      */
-    public function addReply(Ticket $ticket, int|string|null $authorId, string $body, bool $isNote = false, ?string $authorClass = null): Reply
+    /**
+     * @param array<string, mixed>|null $metadata stored on the reply before anything is dispatched,
+     *                                            e.g. `['source' => 'mcp']` for one made through the MCP server
+     */
+    public function addReply(Ticket $ticket, int|string|null $authorId, string $body, bool $isNote = false, ?string $authorClass = null, ?array $metadata = null): Reply
     {
         $this->access?->assertVisible($ticket);
         $reply = new Reply();
+        if (null !== $metadata) {
+            $reply->setMetadata($metadata);
+        }
         $reply->setTicket($ticket);
         $reply->setAuthorId($authorId);
         $reply->setAuthorClass($authorClass);

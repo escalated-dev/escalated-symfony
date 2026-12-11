@@ -72,6 +72,10 @@ final class RoutePermissions
         return [
             // ---- Personal ------------------------------------------------
             'escalated.api.auth.me' => [],
+            // MCP (docs/mcp.md): each tool checks its own permissions, and
+            // the agent's own MCP tokens are personal.
+            'escalated.api.mcp' => [],
+            'escalated.agent.mcp.*' => [],
             // Every staff member's own two-factor enrolment.
             'escalated.admin.two-factor.*' => [],
             // The agent panel's personal routes (ADR 2026-11-05-agent-panel-data).
@@ -207,6 +211,8 @@ final class RoutePermissions
             'escalated.admin.settings.ai' => ['settings.view'],
             'escalated.admin.settings.ai.usage' => ['settings.view'],
             'escalated.admin.settings.ai.*' => ['settings.manage'],
+            'escalated.admin.settings.mcp' => ['settings.view'],
+            'escalated.admin.settings.mcp.update' => ['settings.manage'],
             'escalated.admin.settings.*.update' => ['settings.manage'],
             'escalated.admin.settings.*' => ['settings.view'],
             'escalated.admin.import.*' => ['settings.manage'],

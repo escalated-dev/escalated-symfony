@@ -362,6 +362,48 @@ class Configuration implements ConfigurationInterface
                         ->end()
                     ->end()
                 ->end()
+                ->arrayNode('mcp')
+                    ->addDefaultsIfNotSet()
+                    ->info(
+                        'MCP server (docs/mcp.md): an endpoint at {route_prefix}/api/v1/mcp so an agent\'s own AI '
+                        .'assistant (Claude Code, Claude Desktop, Cursor, VS Code, ...) can read and work tickets as that '
+                        .'agent, with a token the agent makes on the "Connect an AI assistant" page. Off by default: while '
+                        .'off the endpoint and the page answer 404. enabled, allow_customer_replies and allow_ticket_updates '
+                        .'are fallbacks: the admin\'s choice under Admin > Settings > MCP (mcp_<key>) wins once saved.'
+                    )
+                    ->children()
+                        ->scalarNode('enabled')
+                            ->defaultNull()
+                            ->info('Null reads ESCALATED_MCP_ENABLED (default false).')
+                        ->end()
+                        ->booleanNode('allow_customer_replies')
+                            ->defaultFalse()
+                            ->info('Offer the reply_to_customer tool, which sends a public reply as the agent.')
+                        ->end()
+                        ->booleanNode('allow_ticket_updates')
+                            ->defaultTrue()
+                            ->info('Offer the update_ticket tool (status, priority, assign to me).')
+                        ->end()
+                        ->arrayNode('allowed_origins')
+                            ->scalarPrototype()->end()
+                            ->defaultValue([])
+                            ->info(
+                                'Extra browser origins (scheme://host[:port]) allowed to call the endpoint. Requests without '
+                                .'an Origin header (desktop and command-line clients) and from the help desk\'s own origin '
+                                .'are always allowed.'
+                            )
+                        ->end()
+                        ->integerNode('requests_per_minute')
+                            ->defaultValue(60)
+                            ->min(1)
+                            ->info('Per token. A request over the limit gets 429 with Retry-After.')
+                        ->end()
+                        ->scalarNode('cache_pool')
+                            ->defaultValue('cache.app')
+                            ->info('PSR-6 pool for the rate limit. Point it at a shared pool on more than one server.')
+                        ->end()
+                    ->end()
+                ->end()
                 ->arrayNode('guest_rate_limit')
                     ->addDefaultsIfNotSet()
                     ->info(

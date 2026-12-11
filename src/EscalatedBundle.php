@@ -50,6 +50,7 @@ class EscalatedBundle extends AbstractBundle
         self::setOptionalRoutes($builder, $config);
         self::setScheduling($builder, $config['scheduling'] ?? []);
         self::setAi($builder, $config['ai'] ?? []);
+        self::setMcp($builder, $config['mcp'] ?? []);
         $this->aliasEntityManager($builder, $config['entity_manager'] ?? null);
 
         // Storage config
@@ -310,6 +311,25 @@ class EscalatedBundle extends AbstractBundle
         $builder->setParameter('escalated.ai.max_context_characters', (int) ($ai['max_context_characters'] ?? 24000));
         $builder->setParameter('escalated.ai.app_name', $ai['app_name'] ?? null);
         $builder->setAlias('escalated.ai.cache', (string) ($ai['cache_pool'] ?? 'cache.app'));
+    }
+
+    /**
+     * Parameters for Mcp\McpSettings and EventSubscriber\McpEndpointSubscriber
+     * (docs/mcp.md), and the alias the rate limit's cache pool is injected
+     * through. `enabled` reads ESCALATED_MCP_ENABLED at runtime unless
+     * configured.
+     *
+     * @param array<string, mixed> $mcp
+     */
+    public static function setMcp(ContainerBuilder $builder, array $mcp): void
+    {
+        $builder->setParameter('escalated.mcp.off', false);
+        $builder->setParameter('escalated.mcp.enabled', $mcp['enabled'] ?? '%env(bool:default:escalated.mcp.off:ESCALATED_MCP_ENABLED)%');
+        $builder->setParameter('escalated.mcp.allow_customer_replies', (bool) ($mcp['allow_customer_replies'] ?? false));
+        $builder->setParameter('escalated.mcp.allow_ticket_updates', (bool) ($mcp['allow_ticket_updates'] ?? true));
+        $builder->setParameter('escalated.mcp.allowed_origins', array_values($mcp['allowed_origins'] ?? []));
+        $builder->setParameter('escalated.mcp.requests_per_minute', (int) ($mcp['requests_per_minute'] ?? 60));
+        $builder->setAlias('escalated.mcp.cache', (string) ($mcp['cache_pool'] ?? 'cache.app'));
     }
 
     public static function setTicketAccess(ContainerBuilder $builder, array $config): void

@@ -20,6 +20,7 @@ use Escalated\Symfony\Mail\TicketMailSettings;
 use Escalated\Symfony\Mail\TicketNotificationMailer;
 use Escalated\Symfony\Rendering\UserDirectory;
 use Escalated\Symfony\Repository\TicketStatusRepository;
+use Escalated\Symfony\Security\TicketAccess;
 use Escalated\Symfony\Service\AgentPanel;
 use Escalated\Symfony\Widget\WidgetSettings;
 use Psr\Log\LoggerInterface;
@@ -67,6 +68,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
         private readonly ?UserDirectory $users = null,
         private readonly ?UrlGeneratorInterface $urls = null,
         private readonly ?WidgetSettings $widget = null,
+        private readonly ?TicketAccess $access = null,
     ) {
     }
 
@@ -149,7 +151,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
         // the new ticket), unless they filed it themselves.
         $assignee = $ticket->getAssignedTo();
         if ($agents && !TicketMailRecipients::sameUser($assignee, $ticket->getRequesterId())) {
-            array_push($to, ...$this->recipients->agents([$assignee]));
+            array_push($to, ...$this->staff($ticket, [$assignee]));
         }
 
         $this->deliver(TicketNotificationMailer::NEW_TICKET, $ticket, $to);
@@ -192,7 +194,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
                     $staff[] = $follower;
                 }
             }
-            array_push($to, ...$this->recipients->agents($staff));
+            array_push($to, ...$this->staff($ticket, $staff));
         }
 
         $authorName = $fromCustomer || !TicketMailRecipients::isUser($author) ? null : $this->users?->name($author);
@@ -210,7 +212,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $this->deliver(TicketNotificationMailer::ASSIGNED, $ticket, $this->recipients->agents([$agentId]));
+        $this->deliver(TicketNotificationMailer::ASSIGNED, $ticket, $this->staff($ticket, [$agentId]));
     }
 
     /**
@@ -232,7 +234,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
                 static fn (int|string $follower): bool => !TicketMailRecipients::sameUser($follower, $ticket->getRequesterId())
                     && !TicketMailRecipients::sameUser($follower, $causer),
             );
-            array_push($to, ...$this->recipients->agents($followers));
+            array_push($to, ...$this->staff($ticket, $followers));
         }
 
         $this->deliver(TicketNotificationMailer::STATUS_CHANGED, $ticket, $to, status: [
@@ -302,6 +304,28 @@ class TicketMailSubscriber implements EventSubscriberInterface
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Staff recipients who can see the ticket. With department visibility or
+     * account scoping, someone who has left the ticket's department (or is no
+     * longer staff) is not mailed about it, as mentions and broadcasts are
+     * filtered ({@see TicketAccess::canReceive()}).
+     *
+     * @param iterable<int|string|null> $ids
+     *
+     * @return list<TicketMailRecipient>
+     */
+    private function staff(Ticket $ticket, iterable $ids): array
+    {
+        $allowed = [];
+        foreach ($ids as $id) {
+            if (TicketMailRecipients::isUser($id) && (null === $this->access || $this->access->canReceive($ticket, $id))) {
+                $allowed[] = $id;
+            }
+        }
+
+        return $this->recipients->agents($allowed);
     }
 
     /**

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Notifications;
 
 use Escalated\Symfony\Entity\AgentProfile;
+use Escalated\Symfony\Entity\Department;
+use Escalated\Symfony\Entity\DepartmentAgent;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Entity\TicketFollower;
 use Escalated\Symfony\EventListener\TicketMailSubscriber;
@@ -38,15 +40,16 @@ final class TicketNotificationMailTest extends EscalatedKernelTestCase
 
     /**
      * @param array<string, mixed> $notifications
+     * @param array<string, mixed> $escalated     other bundle options
      */
-    private function boot(array $notifications = []): void
+    private function boot(array $notifications = [], array $escalated = []): void
     {
         self::bootKernel(['escalated' => [
             'user_class' => TestUser::class,
             'inbound_secret' => self::SECRET,
             'mail_domain' => self::DOMAIN,
             'notifications' => $notifications,
-        ]]);
+        ] + $escalated]);
         static::createSchema();
 
         $this->customer = $this->user('customer@example.test');
@@ -249,6 +252,38 @@ final class TicketNotificationMailTest extends EscalatedKernelTestCase
         );
 
         self::assertSame(['guest@example.test'], self::addresses($this->sent()));
+    }
+
+    /**
+     * With department visibility, staff mail goes only to people who can see
+     * the ticket, as mentions and broadcasts do: a follower who has left the
+     * ticket's department is not mailed its replies or status changes.
+     */
+    public function testStaffWhoCannotSeeTheTicketAreNotMailed(): void
+    {
+        $this->boot(['agents_by_email' => true, 'requesters_by_email' => true], ['visibility' => 'department']);
+        $department = (new Department())->setName('Hardware')->setSlug('hardware');
+        $em = static::entityManager();
+        $em->persist($department);
+        $em->persist(new DepartmentAgent($department, (int) $this->agent->getId()));
+        $ticket = $this->guestTicket();
+        $ticket->setDepartment($department);
+        $em->flush();
+        $this->assignments()->assign($ticket, $this->agent->getId(), $this->agent->getId());
+        $this->follow($ticket, $this->follower);
+        $this->sent();
+
+        $this->tickets()->addReply($ticket, null, 'Still broken');
+        self::assertSame(['agent@example.test'], self::addresses($this->sent()));
+
+        $this->tickets()->changeStatus($ticket, Ticket::STATUS_RESOLVED, $this->agent->getId());
+        self::assertSame(['guest@example.test'], self::addresses($this->sent()));
+
+        // Back in the department, the follower is mailed again.
+        $em->persist(new DepartmentAgent($department, (int) $this->follower->getId()));
+        $em->flush();
+        $this->tickets()->addReply($ticket, null, 'Any news?');
+        self::assertSame(['agent@example.test', 'follower@example.test'], self::addresses($this->sent()));
     }
 
     public function testAUserWithoutAValidAddressIsSkipped(): void

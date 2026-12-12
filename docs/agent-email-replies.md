@@ -134,7 +134,14 @@ subdomain of it (DMARC's relaxed mode without the public suffix list).
 Which results count:
 
 - **SES receipt verdicts** always count. They come in the SNS notification,
-  which AWS signs.
+  which AWS signs. The bundle does not check that signature itself: the
+  webhook trusts a request because it carries `X-Escalated-Inbound-Secret`.
+  SNS cannot add that header, so whatever relays SNS to the webhook must
+  verify the SNS signature (SignatureVersion 1 or 2, with the certificate
+  fetched over https from `sns.<region>.amazonaws.com` only) before it
+  forwards the notification, and confirm the subscription itself. Anyone who
+  holds the inbound secret can post any verdict, and can sign agent reply
+  addresses too, so keep it as private as a password.
 - **An `Authentication-Results` header** (Postmark, Mailgun) counts only when
   its authserv-id, the name at the start of the header, is listed in
   `trusted_authserv_ids`. Only the first such header on the message is read.

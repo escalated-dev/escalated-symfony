@@ -1387,6 +1387,33 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *     webhooks?: array{
  *         allow_private_networks?: bool|Param, // Allow outbound webhooks to private, loopback and link-local addresses. Off by default: a webhook URL is a request the server makes, and its response is shown in the delivery log. Only http and https are ever allowed. // Default: false
  *     },
+ *     ai?: array{ // AI assist (docs/ai-assist.md): Suggest reply, Summarize and Rewrite on the agent ticket page, using a provider connection an admin adds under Admin > Settings > AI assist. Off by default: while it is off no AI route answers (404) and nothing is sent anywhere. Every key except timeout, max_context_characters, app_name and cache_pool is also an admin setting (ai_<key>, e.g. ai_enabled); a value saved in the admin wins, these are the fallbacks until one is saved.
+ *         enabled?: scalar|Param|null, // Master switch. Null reads ESCALATED_AI_ENABLED (default false). // Default: null
+ *         default_connection_id?: int|Param|null, // Default: null
+ *         feature_suggest_reply?: bool|Param, // Default: true
+ *         feature_summarize?: bool|Param, // Default: true
+ *         feature_rewrite?: bool|Param, // Default: true
+ *         instructions?: scalar|Param|null, // Added to every prompt: tone, company facts, sign-off rules. // Default: ""
+ *         include_internal_notes?: bool|Param, // Default: false
+ *         include_customer_email?: bool|Param, // Default: false
+ *         knowledge_base?: bool|Param, // Up to 3 matching published articles in the suggest-reply context. // Default: true
+ *         max_output_tokens?: int|Param, // Default: 800
+ *         temperature?: float|Param, // Default: 0.3
+ *         requests_per_minute?: int|Param, // Per agent. // Default: 10
+ *         log_content?: bool|Param, // Store prompt and response text in the usage log (sealed). Off keeps metadata only. // Default: false
+ *         timeout?: scalar|Param|null, // Seconds to wait for the provider. Null reads ESCALATED_AI_TIMEOUT (default 60). // Default: null
+ *         max_context_characters?: int|Param, // Ticket context sent to the provider; the oldest messages are left out first. // Default: 24000
+ *         app_name?: scalar|Param|null, // Your help desk's name: in the prompt ("an agent at <name>") and in the X-Title header sent to OpenRouter. // Default: null
+ *         cache_pool?: scalar|Param|null, // PSR-6 pool for the per-agent rate limit. Point it at a shared pool on more than one server. // Default: "cache.app"
+ *     },
+ *     mcp?: array{ // MCP server (docs/mcp.md): an endpoint at {route_prefix}/api/v1/mcp so an agent's own AI assistant (Claude Code, Claude Desktop, Cursor, VS Code, ...) can read and work tickets as that agent, with a token the agent makes on the "Connect an AI assistant" page. Off by default: while off the endpoint and the page answer 404. enabled, allow_customer_replies and allow_ticket_updates are fallbacks: the admin's choice under Admin > Settings > MCP (mcp_<key>) wins once saved.
+ *         enabled?: scalar|Param|null, // Null reads ESCALATED_MCP_ENABLED (default false). // Default: null
+ *         allow_customer_replies?: bool|Param, // Offer the reply_to_customer tool, which sends a public reply as the agent. // Default: false
+ *         allow_ticket_updates?: bool|Param, // Offer the update_ticket tool (status, priority, assign to me). // Default: true
+ *         allowed_origins?: list<scalar|Param|null>,
+ *         requests_per_minute?: int|Param, // Per token. A request over the limit gets 429 with Retry-After. // Default: 60
+ *         cache_pool?: scalar|Param|null, // PSR-6 pool for the rate limit. Point it at a shared pool on more than one server. // Default: "cache.app"
+ *     },
  *     guest_rate_limit?: array{ // Per-client-IP limits on the unauthenticated widget endpoints (guest ticket creation and guest replies). A request over the limit gets 429 with Retry-After. The client IP is Request::getClientIp(): behind a reverse proxy or load balancer, configure framework.trusted_proxies, or every guest shares the proxy's address.
  *         enabled?: bool|Param, // Set false only when the host already throttles these endpoints upstream. // Default: true
  *         tickets_per_minute?: int|Param, // Guest ticket submissions and live chat starts per IP per minute (one shared counter). // Default: 5

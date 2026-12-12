@@ -25,6 +25,14 @@ final class AiAssistTextTest extends TestCase
         self::assertSame('<tickets are fine> <b>bold</b>', AiAssist::fence('<tickets are fine> <b>bold</b>'));
     }
 
+    public function testASpaceAfterTheBracketDoesNotGetPastTheFence(): void
+    {
+        self::assertSame(
+            'Thanks [/ticket> then [ticket> and [/draft>',
+            AiAssist::fence("Thanks < /ticket> then <  ticket> and <\t/ draft>"),
+        );
+    }
+
     public function testHtmlBecomesPlainTextWithLineBreaks(): void
     {
         self::assertSame(

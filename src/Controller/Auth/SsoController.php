@@ -32,9 +32,8 @@ use Symfony\Component\Security\Http\Util\TargetPathTrait;
  *
  * The user is signed in with Security::login() on the host firewall, so the
  * firewall's LoginSuccessEvent fires (the two-factor challenge still applies)
- * and the session is migrated. The bundle registers no CSRF protection on its
- * routes, so the IdP's cross-site POSTs to the ACS and the JWT callback need
- * no exemption; the signed, single-use message is what authenticates them.
+ * and the session is migrated. The IdP's posts to the ACS and JWT callback
+ * are authenticated by the signed, single-use message.
  */
 #[Route('/sso', name: 'escalated.sso.')]
 #[RequiresFeature(AccessFeatures::SSO)]

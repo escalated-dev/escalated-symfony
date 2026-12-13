@@ -109,7 +109,8 @@ final class SESInboundParser implements InboundEmailParser
             }
         }
 
-        return SenderAuthentication::fromSesReceipt($receipt, is_string($mail['source'] ?? null) ? $mail['source'] : null, $dkimSignatures);
+        return SenderAuthentication::fromSesReceipt($receipt, is_string($mail['source'] ?? null) ? $mail['source'] : null, $dkimSignatures)
+            ?? ['source' => SenderAuthentication::SOURCE_SES];
     }
 
     /**

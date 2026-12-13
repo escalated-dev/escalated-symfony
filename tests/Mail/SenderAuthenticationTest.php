@@ -22,6 +22,14 @@ final class SenderAuthenticationTest extends TestCase
         .'spf=pass (google.com: domain of dana@example.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=dana@example.com; '
         .'dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=example.com';
 
+    public function testMissingSesVerdictsIgnoreTheHeaderTrustList(): void
+    {
+        $message = ['mail' => ['source' => 'dana@example.com'], 'receipt' => []];
+        $parsed = (new SESInboundParser())->parse(['Type' => 'Notification', 'Message' => json_encode($message, \JSON_THROW_ON_ERROR)]);
+
+        self::assertSame(SenderAuthentication::RESULT_NOT_CONFIGURED, SenderAuthentication::evaluate($parsed->authentication, 'example.com', ['mx.example.com']));
+    }
+
     public function testItParsesAnAuthenticationResultsHeader(): void
     {
         $result = SenderAuthentication::fromAuthenticationResults(self::GOOGLE_RESULTS);

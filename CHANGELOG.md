@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-12
+
+AI assist (`ai_enabled`), the MCP server (`mcp_enabled`) and agent replies by email (`agent_replies_enabled`) are off by default. Enable each separately in the admin settings.
+
+The shared agent and admin pages require `@escalated-dev/escalated` 0.12.14 or later. Run Doctrine migrations `Version20261210000001` and `Version20261211000001`.
+
+The relay must verify SNS signatures before forwarding the inbound secret. Staff mentions and ticket email follow ticket visibility, and internal notes stay out of notification mail. MCP requests require a current staff owner, and MCP credentials cannot download attachments. Revoke bearer credentials when deactivating a host account.
+
+The two ticket-mail switches below control delivery. The Symfony workflow engine does not implement Laravel's `send_notification` mail action.
+
 ### Upgrading
 - Run the migrations: `Version20261210000001` adds `{table_prefix}ai_connections` and `{table_prefix}ai_requests`. Nothing reads them while AI assist is off, which is the default.
 - Run the migrations: `Version20261211000001` adds a nullable `kind` column to `{table_prefix}api_tokens`. Existing tokens keep a null kind and work as before.

@@ -146,6 +146,8 @@
 
 ## Quick start
 
+The shared agent and admin pages require `@escalated-dev/escalated` 0.12.14 or later.
+
 ```bash
 composer require escalated-dev/escalated-symfony
 composer require rompetomp/inertia-bundle

@@ -15,6 +15,10 @@ namespace Escalated\Symfony\Http;
  */
 final class CurlAiHttpClient implements AiHttpClientInterface
 {
+    public function __construct(private readonly int $maxResponseBytes = 8 * 1024 * 1024)
+    {
+    }
+
     public function request(string $method, string $url, array $headers, ?string $body, int $timeout, int $connectTimeout): array
     {
         $scheme = strtolower((string) parse_url($url, \PHP_URL_SCHEME));
@@ -32,10 +36,22 @@ final class CurlAiHttpClient implements AiHttpClientInterface
             $lines[] = $name.': '.$value;
         }
 
+        $text = '';
+        $tooLarge = false;
         $options = [
             \CURLOPT_URL => $url,
             \CURLOPT_HTTPHEADER => $lines,
-            \CURLOPT_RETURNTRANSFER => true,
+            \CURLOPT_WRITEFUNCTION => function ($handle, string $chunk) use (&$text, &$tooLarge): int {
+                $bytes = \strlen($chunk);
+                if ($bytes > $this->maxResponseBytes - \strlen($text)) {
+                    $tooLarge = true;
+
+                    return 0;
+                }
+                $text .= $chunk;
+
+                return $bytes;
+            },
             \CURLOPT_TIMEOUT => max(1, $timeout),
             \CURLOPT_CONNECTTIMEOUT => max(1, min($connectTimeout, $timeout)),
             \CURLOPT_FOLLOWLOCATION => false,
@@ -55,10 +71,13 @@ final class CurlAiHttpClient implements AiHttpClientInterface
         $error = curl_error($handle);
         $status = (int) curl_getinfo($handle, \CURLINFO_RESPONSE_CODE);
 
+        if ($tooLarge) {
+            throw new AiTransportException('The provider response exceeded the size limit.');
+        }
         if (0 !== $errno || false === $response) {
             throw new AiTransportException('' !== $error ? $error : 'curl error '.$errno, \CURLE_OPERATION_TIMEDOUT === $errno);
         }
 
-        return ['status' => $status, 'body' => (string) $response];
+        return ['status' => $status, 'body' => $text];
     }
 }

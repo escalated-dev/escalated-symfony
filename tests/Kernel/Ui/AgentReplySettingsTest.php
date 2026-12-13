@@ -63,6 +63,19 @@ final class AgentReplySettingsTest extends EscalatedWebTestCase
         }
     }
 
+    public function testAdminSettingsRequireProofOfTheBrowserOrigin(): void
+    {
+        $this->boot();
+        $this->client->jsonRequest('POST', '/support/admin/settings', ['strip_quoted_requester_replies' => true], [
+            'HTTP_SEC_FETCH_SITE' => '',
+            'HTTP_ORIGIN' => '',
+            'HTTP_REFERER' => '',
+        ]);
+
+        self::assertResponseStatusCodeSame(403);
+        self::assertNull(static::getContainer()->get(SettingsService::class)->get('strip_quoted_requester_replies'));
+    }
+
     public function testTheOptionsAreSavedAndTheSavedValuesWinOverTheConfiguration(): void
     {
         $this->boot();

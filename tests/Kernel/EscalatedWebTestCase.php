@@ -31,7 +31,7 @@ abstract class EscalatedWebTestCase extends WebTestCase
      */
     protected static function clientWithSchema(array $options = []): KernelBrowser
     {
-        $client = static::createClient($options);
+        $client = static::createClient($options, ['HTTP_SEC_FETCH_SITE' => 'same-origin']);
         $client->disableReboot();
 
         static::createSchema();

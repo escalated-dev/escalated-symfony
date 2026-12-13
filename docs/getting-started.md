@@ -101,6 +101,16 @@ escalated:
 A signed-in user who is not granted every attribute gets 403 (a visitor who is
 not signed in goes to your firewall's login). Staff routes are unaffected.
 
+### Admin requests
+
+Browser submissions to the standalone and embedded admin must come from the
+same origin as the admin page. The bundle checks the browser's
+`Sec-Fetch-Site`, `Origin` or `Referer` header. Configure Symfony's trusted
+proxies if your proxy terminates HTTPS. If a client omits these headers, a host
+with Symfony CSRF protection enabled can send a token for `escalated.admin`
+in the `X-CSRF-TOKEN` header. Staff API integrations can use the staff REST
+routes and their existing authentication.
+
 ### Inbound email (optional)
 
 Replies and new tickets can arrive by email through your mail provider's inbound webhook. Set a shared secret:

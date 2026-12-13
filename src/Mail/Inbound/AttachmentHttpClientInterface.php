@@ -18,6 +18,8 @@ namespace Escalated\Symfony\Mail\Inbound;
 interface AttachmentHttpClientInterface
 {
     /**
+     * Return redirect responses to the downloader so it can reject them.
+     *
      * @param array<string, string> $headers
      */
     public function get(string $url, array $headers = []): AttachmentHttpResponse;

@@ -48,6 +48,7 @@ final class EscalatedTestKernel extends Kernel
         private readonly array $extensionConfig = [],
         private readonly bool $withHostUser = true,
         private readonly bool $embedHost = false,
+        private readonly bool $withStaffPermissions = false,
     ) {
         parent::__construct($environment, $debug);
     }
@@ -121,6 +122,7 @@ final class EscalatedTestKernel extends Kernel
             $this->extensionConfig,
             $this->withHostUser,
             $this->embedHost,
+            $this->withStaffPermissions,
             self::databaseUrl(),
         ])), 0, 16);
 
@@ -130,6 +132,9 @@ final class EscalatedTestKernel extends Kernel
     private function configureContainer(ContainerConfigurator $container): void
     {
         $container->services()->set(Fixtures\TestAccountResolver::class)->public();
+        if ($this->withStaffPermissions) {
+            $container->services()->set(\Escalated\Symfony\Contract\StaffPermissionsInterface::class, Fixtures\HostStaffPermissions::class);
+        }
         $container->services()->set(Fixtures\TestLoginAuthenticator::class);
         $container->services()->set(Fixtures\ErrorProbeController::class)->public()->tag('controller.service_arguments');
         // An import source, registered the way a host or plugin bundle registers one.

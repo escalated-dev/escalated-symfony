@@ -19,8 +19,8 @@ use Symfony\Component\Security\Core\User\UserInterface;
 
 /**
  * Requires the route's permission ({@see RoutePermissions}) from the user's
- * roles while roles & permissions is switched on; does nothing while it is
- * off (ADR 2026-10-29-configurable-access-features). The port of
+ * roles while roles & permissions is switched on. When off, staff ticket
+ * API requests use optional host grants. The port of
  * escalated-laravel's EnforceRoutePermissions middleware.
  *
  * The ESCALATED_ADMIN / ESCALATED_AGENT gates still decide who reaches an
@@ -49,12 +49,16 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
 
     public function onController(ControllerEvent $event): void
     {
-        if (!$event->isMainRequest() || !$this->features->rolesPermissions()) {
+        if (!$event->isMainRequest()) {
             return;
         }
 
         $request = $event->getRequest();
         $route = (string) $request->attributes->get('_route', '');
+        $roles = $this->features->rolesPermissions();
+        if (!$roles && !str_starts_with($route, 'escalated.api.tickets.')) {
+            return;
+        }
         if (!RoutePermissions::governs($route)) {
             return;
         }
@@ -67,12 +71,15 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
             return;
         }
 
+        $granted = $roles ? $this->permissions->of($user) : $this->permissions->hostGrantsFor($user);
+        if (null === $granted) {
+            return;
+        }
         $required = RoutePermissions::requiredFor($route, self::payload($request));
         if (null === $required) {
             throw new AccessDeniedHttpException('This route has no permission mapping.');
         }
 
-        $granted = $this->permissions->of($user);
         foreach ($required as $slug) {
             if (!\in_array($slug, $granted, true)) {
                 throw new AccessDeniedHttpException('You do not have the required permission: '.$slug);

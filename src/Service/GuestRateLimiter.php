@@ -54,11 +54,13 @@ final class GuestRateLimiter
      */
     public function attempt(string $scope, string $ip): ?int
     {
-        if (!$this->enabled) {
+        if (!$this->enabled && !str_starts_with($scope, 'extension_')) {
             return null;
         }
 
         $limit = match ($scope) {
+            'extension_exchange' => 10,
+            'extension_meta', 'extension_revoke' => 60,
             self::TICKET => $this->ticketsPerMinute,
             self::REQUEST => $this->requestsPerMinute,
             default => $this->repliesPerMinute,

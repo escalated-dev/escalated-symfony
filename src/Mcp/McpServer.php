@@ -205,7 +205,7 @@ class McpServer
         return $this->features->rolesPermissions() ? $this->permissions->ofUserKey($userKey) : $this->permissions->hostGrants($userKey);
     }
 
-    private static function version(): string
+    public static function version(): string
     {
         try {
             $version = InstalledVersions::getPrettyVersion('escalated-dev/escalated-symfony');

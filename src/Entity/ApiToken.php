@@ -52,6 +52,9 @@ class ApiToken
     #[ORM\Column(type: Types::STRING, length: 32, nullable: true)]
     private ?string $kind = null;
 
+    #[ORM\Column(name: 'extension_id', length: 32, nullable: true)]
+    private ?string $extensionId = null;
+
     #[ORM\Column(name: 'last_used_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $lastUsedAt = null;
 
@@ -158,6 +161,16 @@ class ApiToken
         $this->abilities = $abilities;
 
         return $this;
+    }
+
+    public function getExtensionId(): ?string
+    {
+        return $this->extensionId;
+    }
+
+    public function setExtensionId(string $id): void
+    {
+        $this->extensionId = $id;
     }
 
     public function getKind(): ?string

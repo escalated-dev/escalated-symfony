@@ -65,7 +65,7 @@ class McpTicketPresenter
 
     /**
      * The summary plus the conversation, oldest first: the opening message,
-     * then every reply and internal note (marked).
+     * then up to the 100 most recent replies and internal notes (marked).
      *
      * @return array<string, mixed>
      */
@@ -80,7 +80,7 @@ class McpTicketPresenter
         $replies = \array_slice($replies, -self::MAX_MESSAGES);
 
         $messages = [];
-        if ($total <= self::MAX_MESSAGES && '' !== trim((string) $ticket->getDescription())) {
+        if ('' !== trim((string) $ticket->getDescription())) {
             $messages[] = [
                 'id' => null,
                 'type' => 'message',

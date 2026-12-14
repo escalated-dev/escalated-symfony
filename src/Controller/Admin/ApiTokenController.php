@@ -206,6 +206,8 @@ class ApiTokenController extends AbstractController
             'user_name' => $this->users?->name($token->getUserId()),
             'user_email' => $this->users?->find($token->getUserId())['email'] ?? null,
             'abilities' => $token->getAbilities(),
+            'kind' => $token->getKind(),
+            'extension_id' => $token->getExtensionId(),
             'last_used_at' => $token->getLastUsedAt()?->format(\DateTimeInterface::ATOM),
             'last_used_ip' => $token->getLastUsedIp(),
             'expires_at' => $token->getExpiresAt()?->format(\DateTimeInterface::ATOM),

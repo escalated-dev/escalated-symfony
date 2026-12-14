@@ -69,6 +69,12 @@ class ApiTokenAuthenticator
             return;
         }
 
+        // Discovery ignores invalid tokens. Exchange and self-revocation
+        // never use a session or install a bearer identity on the request.
+        if (in_array($routeName, ['escalated.api.meta', 'escalated.api.auth.exchange', 'escalated.api.auth.revoke'], true)) {
+            return;
+        }
+
         $plainText = $this->extractToken($request);
         if (null === $plainText) {
             if (!$this->isPublicRoute($routeName) && !$this->hasAuthenticatedUser()) {

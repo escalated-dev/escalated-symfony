@@ -72,6 +72,10 @@ final class RoutePermissions
         return [
             // ---- Personal ------------------------------------------------
             'escalated.api.auth.me' => [],
+            'escalated.api.meta' => [],
+            'escalated.api.auth.exchange' => [],
+            'escalated.api.auth.revoke' => [],
+            'escalated.agent.extension.*' => [],
             // MCP (docs/mcp.md): each tool checks its own permissions, and
             // the agent's own MCP tokens are personal.
             'escalated.api.mcp' => [],

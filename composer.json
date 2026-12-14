@@ -26,7 +26,8 @@
         "symfony/twig-bundle": "^6.4|^7.0",
         "symfony/uid": "^6.4|^7.0",
         "symfony/yaml": "^6.4|^7.0",
-        "twig/twig": "^3.0"
+        "twig/twig": "^3.0",
+        "zbateson/mail-mime-parser": "^4.0"
     },
     "require-dev": {
         "egulias/email-validator": "^4.0",
@@ -38,6 +39,7 @@
         "symfony/scheduler": "^6.4|^7.0"
     },
     "suggest": {
+        "ext-imap": "Poll an inbound mailbox over verified TLS",
         "rompetomp/inertia-bundle": "Required for built-in Inertia.js UI (^2.0)",
         "skipthedragon/inertia-bundle": "Alternative Inertia.js bundle (^1.0)",
         "symfony/scheduler": "Run the recurring jobs with Symfony Scheduler (escalated.scheduling.auto_register; needs symfony/messenger)"

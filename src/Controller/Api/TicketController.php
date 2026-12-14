@@ -6,8 +6,11 @@ namespace Escalated\Symfony\Controller\Api;
 
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Event\TicketCustomActionTriggeredEvent;
+use Escalated\Symfony\Rendering\TicketPresenter;
+use Escalated\Symfony\Repository\TicketRepository;
 use Escalated\Symfony\Security\EnsureAgentVoter;
 use Escalated\Symfony\Security\TicketRequesterVoter;
+use Escalated\Symfony\Security\UserKeyResolver;
 use Escalated\Symfony\Service\CustomFieldService;
 use Escalated\Symfony\Service\SatisfactionRatingService;
 use Escalated\Symfony\Service\TicketActionRegistry;
@@ -29,6 +32,9 @@ class TicketController extends AbstractController
         private readonly TicketActionRegistry $ticketActions,
         private readonly EventDispatcherInterface $dispatcher,
         private readonly SatisfactionRatingService $satisfactionRatings,
+        private readonly TicketPresenter $presenter,
+        private readonly TicketRepository $repository,
+        private readonly UserKeyResolver $keys,
         private readonly ?CustomFieldService $customFields = null,
     ) {
     }
@@ -60,7 +66,7 @@ class TicketController extends AbstractController
     private function detail(Ticket $ticket): array
     {
         $data = json_decode($this->serializer->serialize($ticket, 'json', ['groups' => 'ticket:detail']), true);
-        $data = \is_array($data) ? $data : [];
+        $data = $this->present($ticket, true) + (is_array($data) ? $data : []);
         if (null !== $this->customFields) {
             $data['custom_fields'] = $this->customFields->forTicket($ticket);
         }
@@ -76,16 +82,69 @@ class TicketController extends AbstractController
         return $this->json(['error' => reset($errors), 'message' => reset($errors), 'errors' => $errors], Response::HTTP_UNPROCESSABLE_ENTITY);
     }
 
+    private function present(Ticket $ticket, bool $detail = false): array
+    {
+        $data = $detail ? $this->presenter->detail($ticket) : $this->presenter->row($ticket);
+        $data['ticket_type'] ??= 'question';
+        $data['status_label'] = ucfirst(str_replace('_', ' ', $ticket->getStatus()));
+        $data['priority_label'] = ucfirst($ticket->getPriority());
+        $data['sla_breached'] = $ticket->isSlaFirstResponseBreached() || $ticket->isSlaResolutionBreached();
+        $data['last_customer_reply_at'] = $ticket->getLastCustomerActivityAt()?->format(DATE_ATOM);
+        if ($detail) {
+            $data['channel'] ??= 'web';
+            $data['metadata'] = $ticket->getMetadata();
+            $data['external_reference'] = $data['metadata']['external_reference'] ?? null;
+            $data['requester']['kind'] = $ticket->getContact() ? 'contact' : ($ticket->isGuest() ? 'guest' : 'user');
+            $data['requester']['id'] = $ticket->getContact()?->getId() ?? $ticket->getRequesterId();
+            $data['followers_count'] = $this->presenter->followersCount($ticket);
+            $data['is_following'] = $this->presenter->isFollowing($ticket, $this->keys->resolve($this->getUser()));
+            $data['sla'] = ['first_response_at' => $data['first_response_at'], 'first_response_due_at' => $data['first_response_due_at'], 'resolution_due_at' => $data['resolution_due_at'], 'first_response_breached' => $data['sla_first_response_breached'], 'resolution_breached' => $data['sla_resolution_breached']];
+        }
+
+        return $data;
+    }
+
+    private function invalid(string $key, string $message = 'Invalid value.'): JsonResponse
+    {
+        return $this->json(['message' => $message, 'error' => $message, 'errors' => [$key => [$message]]], 422);
+    }
+
     #[Route('', name: 'index', methods: ['GET'])]
     public function index(Request $request): JsonResponse
     {
         $this->denyAccessUnlessGranted(EnsureAgentVoter::ATTRIBUTE);
 
-        $tickets = $this->ticketService->list($request->query->all());
+        $params = $request->query->all();
+        foreach (['page' => 2147483647, 'per_page' => 100] as $key => $limit) {
+            if (isset($params[$key]) && false === filter_var($params[$key], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => $limit]])) {
+                return $this->invalid($key);
+            }
+        }
+        $page = (int) ($params['page'] ?? 1);
+        $size = (int) ($params['per_page'] ?? 15);
+        $query = $this->repository->createFilteredQueryBuilder($params);
+        if (filter_var($params['open'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            $query->andWhere('t.status NOT IN (:solved)')->setParameter('solved', ['closed', 'resolved']);
+        }
+        if (filter_var($params['unassigned'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            $query->andWhere('t.assignedTo IS NULL');
+        }
+        if (isset($params['updated_since'])) {
+            if (!is_string($params['updated_since']) || !preg_match('/^\d{4}-\d\d-\d\dT/', $params['updated_since'])) {
+                return $this->invalid('updated_since');
+            }
+            try {
+                $since = new \DateTimeImmutable($params['updated_since']);
+            } catch (\Exception) {
+                return $this->invalid('updated_since');
+            }
+            $query->andWhere('t.updatedAt >= :since')->setParameter('since', $since->setTimezone(new \DateTimeZone('UTC')));
+        }
+        $total = (int) (clone $query)->resetDQLPart('orderBy')->select('COUNT(DISTINCT t.id)')->getQuery()->getSingleScalarResult();
+        $tickets = $query->addOrderBy('t.id', 'DESC')->setFirstResult(($page - 1) * $size)->setMaxResults($size)->getQuery()->getResult();
 
-        return $this->json([
-            'data' => json_decode($this->serializer->serialize($tickets, 'json', ['groups' => 'ticket:list']), true),
-        ]);
+        return $this->json(['data' => array_map(fn ($t) => $this->present($t) + json_decode($this->serializer->serialize($t, 'json', ['groups' => 'ticket:list']), true), $tickets),
+            'meta' => ['current_page' => $page, 'per_page' => $size, 'total' => $total, 'last_page' => max(1, (int) ceil($total / $size))]]);
     }
 
     #[Route('/{reference}', name: 'show', methods: ['GET'])]
@@ -95,7 +154,7 @@ class TicketController extends AbstractController
 
         $ticket = $this->ticketService->find($reference);
         if (null === $ticket) {
-            return $this->json(['error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
+            return $this->json(['message' => 'Ticket not found.', 'error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
         }
 
         $data = $this->detail($ticket);
@@ -111,7 +170,7 @@ class TicketController extends AbstractController
 
         $ticket = $this->ticketService->find($reference);
         if (null === $ticket) {
-            return $this->json(['error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
+            return $this->json(['message' => 'Ticket not found.', 'error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
         }
 
         $user = $this->getUser();
@@ -172,7 +231,7 @@ class TicketController extends AbstractController
 
         $ticket = $this->ticketService->find($reference);
         if (null === $ticket) {
-            return $this->json(['error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
+            return $this->json(['message' => 'Ticket not found.', 'error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
         }
 
         $data = json_decode($request->getContent(), true);
@@ -195,7 +254,7 @@ class TicketController extends AbstractController
     {
         $ticket = $this->ticketService->find($reference);
         if (null === $ticket) {
-            return $this->json(['error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
+            return $this->json(['message' => 'Ticket not found.', 'error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
         }
 
         // Agents, or the customer who raised the ticket (Laravel's mobile API
@@ -230,31 +289,31 @@ class TicketController extends AbstractController
         ], Response::HTTP_CREATED);
     }
 
-    #[Route('/{reference}/status', name: 'status', methods: ['POST'])]
+    #[Route('/{reference}/status', name: 'status', methods: ['POST', 'PATCH'])]
     public function changeStatus(string $reference, Request $request): JsonResponse
     {
         $this->denyAccessUnlessGranted(EnsureAgentVoter::ATTRIBUTE);
 
         $ticket = $this->ticketService->find($reference);
         if (null === $ticket) {
-            return $this->json(['error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
+            return $this->json(['message' => 'Ticket not found.', 'error' => 'Ticket not found.'], Response::HTTP_NOT_FOUND);
         }
 
         $data = json_decode($request->getContent(), true) ?? [];
         $newStatus = $data['status'] ?? null;
 
-        if (null === $newStatus) {
-            return $this->json(['error' => 'Status is required.'], Response::HTTP_UNPROCESSABLE_ENTITY);
+        if (!is_string($newStatus) || '' === $newStatus) {
+            return $this->invalid('status', 'Status is required.');
         }
 
         try {
-            $ticket = $this->ticketService->changeStatus($ticket, $newStatus);
+            if (($ticket->getCustomStatus()?->getSlug() ?? $ticket->getStatus()) !== $newStatus) {
+                $ticket = $this->ticketService->changeStatus($ticket, $newStatus, $this->keys->require($this->getUser()));
+            }
         } catch (\InvalidArgumentException $e) {
-            return $this->json(['error' => $e->getMessage()], Response::HTTP_UNPROCESSABLE_ENTITY);
+            return $this->invalid('status', $e->getMessage());
         }
 
-        return $this->json([
-            'data' => json_decode($this->serializer->serialize($ticket, 'json', ['groups' => 'ticket:detail']), true),
-        ]);
+        return $this->json(['data' => $this->detail($ticket), 'message' => 'Status updated.', 'status' => $newStatus]);
     }
 }

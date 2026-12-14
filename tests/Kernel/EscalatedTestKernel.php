@@ -85,7 +85,8 @@ final class EscalatedTestKernel extends Kernel
         // change to config/services.yaml or the bundle extension since -- a
         // wiring test would pass against wiring that no longer exists. Start
         // each PHPUnit process from an empty cache.
-        if (!self::$cacheCleared) {
+        // The loopback conformance server shares the seeding process's sessions and limits.
+        if (!self::$cacheCleared && 'cli-server' !== PHP_SAPI) {
             (new Filesystem())->remove(self::cacheRoot());
             self::$cacheCleared = true;
         }

@@ -111,11 +111,13 @@ class MacroService
             try {
                 switch ($type) {
                     case 'change_status':
+                    case 'status':
                     case 'set_status':
                         TicketStatusRepository::applyStatus($this->em, $ticket, (string) $value);
                         $this->em->flush();
                         break;
                     case 'change_priority':
+                    case 'priority':
                     case 'set_priority':
                         $ticket->setPriority((string) $value);
                         $this->em->flush();
@@ -133,9 +135,11 @@ class MacroService
                         }
                         break;
 
+                    case 'reply':
                     case 'add_reply':
                         $this->createReply($ticket, $agentId, (string) $value, isInternal: false);
                         break;
+                    case 'note':
                     case 'add_note':
                         $this->createReply($ticket, $agentId, (string) $value, isInternal: true);
                         break;

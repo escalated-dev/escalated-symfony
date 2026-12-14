@@ -72,6 +72,10 @@ final class RoutePermissions
         return [
             // ---- Personal ------------------------------------------------
             'escalated.api.auth.me' => [],
+            'escalated.api.auth.validate' => [],
+            'escalated.api.tickets.delete' => ['ticket.delete'],
+            'escalated.api.resources.macros' => ['macro.view'],
+            'escalated.api.resources.*' => ['ticket.view'],
             'escalated.api.meta' => [],
             'escalated.api.auth.exchange' => [],
             'escalated.api.auth.revoke' => [],
@@ -248,6 +252,9 @@ final class RoutePermissions
             return null;
         }
 
+        if ('escalated.api.tickets.reply' === $routeName && true === ($payload['is_internal_note'] ?? false)) {
+            return ['reply.create_internal'];
+        }
         if (self::matches('escalated.*.tickets.bulk', $routeName)) {
             $action = \is_string($payload['action'] ?? null) ? $payload['action'] : '';
             $required = [...$required, ...(self::BULK_ACTIONS[$action] ?? [])];

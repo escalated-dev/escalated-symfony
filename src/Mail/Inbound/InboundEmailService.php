@@ -255,19 +255,10 @@ class InboundEmailService
     }
 
     /**
-     * The agent Reply-To this message was sent to, if any. Only looked for
-     * while agent replies are on and an inbound secret is set; otherwise such
-     * a message takes the path it took before. The shape is enough to claim
-     * the message: whether the MAC is valid is decided in
-     * processAgentReply(), so a forged address is rejected rather than
-     * opening a ticket.
+     * Reserve old agent addresses even after the host turns off replies.
      */
     private function agentReplyAddress(InboundMessage $message): ?string
     {
-        if ('' === $this->inboundSecret || null === $this->settings || !$this->settings->agentRepliesEnabled()) {
-            return null;
-        }
-
         foreach ($message->recipientAddresses() as $address) {
             if (MessageIdUtil::isAgentReplyTo($address)) {
                 return $address;
@@ -304,7 +295,7 @@ class InboundEmailService
         \assert(null !== $this->settings);
 
         $verified = MessageIdUtil::verifyAgentReplyTo($address, $this->inboundSecret);
-        if (null === $verified) {
+        if (null === $verified || null === $this->settings || !$this->settings->agentRepliesEnabled()) {
             return $this->rejectAgentReply(self::REJECT_INVALID_ADDRESS);
         }
         [$ticketId, $userId] = $verified;

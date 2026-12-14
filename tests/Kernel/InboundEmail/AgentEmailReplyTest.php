@@ -420,16 +420,16 @@ final class AgentEmailReplyTest extends EscalatedWebTestCase
         self::assertSame([], $this->mail());
     }
 
-    public function testAnAgentAddressTakesTodaysPathWhileTheFeatureIsOff(): void
+    public function testReservesAgentAddressesWhileTheFeatureIsOff(): void
     {
         $this->boot(agentReplies: ['enabled' => false]);
 
         $body = $this->deliver($this->agentAddress());
 
-        // Exactly as before this feature: an unrecognised address opens a ticket.
-        self::assertSame('created', $body['status']);
-        self::assertArrayNotHasKey('reason', $body);
-        self::assertSame(2, $this->ticketCount());
+        self::assertSame('rejected', $body['status']);
+        self::assertSame('invalid_address', $body['reason']);
+        self::assertSame(1, $this->ticketCount());
+        self::assertSame([], $this->mail());
         self::assertCount(0, $this->replies());
     }
 

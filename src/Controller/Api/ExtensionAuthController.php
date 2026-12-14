@@ -10,6 +10,8 @@ use Escalated\Symfony\Entity\ExtensionCode;
 use Escalated\Symfony\Mcp\McpServer;
 use Escalated\Symfony\Mcp\McpSettings;
 use Escalated\Symfony\Rendering\UserDirectory;
+use Escalated\Symfony\Security\EnsureAdminVoter;
+use Escalated\Symfony\Security\TicketAccess;
 use Escalated\Symfony\Service\ApiTokenService;
 use Escalated\Symfony\Service\GuestRateLimiter;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -40,7 +42,7 @@ class ExtensionAuthController extends AbstractController
             $meta = [
                 'backend' => 'symfony',
                 'api_version' => '1.0',
-                'features' => $enabled ? ['auth.exchange', 'auth.revoke'] : ['auth.revoke'],
+                'features' => [...($enabled ? ['auth.exchange'] : []), 'auth.revoke', 'tickets.open_filter', 'tickets.updated_since', 'tickets.last_customer_reply_at', 'tickets.macro', 'canned_responses', 'macros'],
                 'connect_url' => $enabled ? $this->generateUrl('escalated.agent.extension.connect', [], UrlGeneratorInterface::ABSOLUTE_URL) : null,
                 'web_url_template' => $enabled ? $this->generateUrl('escalated.agent.tickets.index', [], UrlGeneratorInterface::ABSOLUTE_URL).'/{reference}' : null,
             ];
@@ -53,6 +55,25 @@ class ExtensionAuthController extends AbstractController
         $response->headers->set('Cache-Control', 'no-store');
 
         return $response;
+    }
+
+    #[Route('/auth/validate', name: 'auth.validate', methods: ['POST'])]
+    public function validate(Request $request, TicketAccess $access): Response
+    {
+        $token = $request->attributes->get('escalated_api_token');
+        if (!$token instanceof ApiToken) {
+            return new JsonResponse(['message' => 'Unauthenticated.'], 401);
+        }
+        $this->denyAccessUnlessGranted('ESCALATED_AGENT');
+        $id = $token->getUserId();
+        $remaining = null;
+        $wait = $this->limiter->attempt('staff_validate', (string) $token->getId(), $remaining);
+        if (null !== $wait) {
+            return new JsonResponse(['message' => 'Too many requests.'], 429, ['Retry-After' => (string) $wait]);
+        }
+
+        return new JsonResponse(['user' => $this->users->find($id) ?? ['id' => $id, 'name' => (string) $id, 'email' => null],
+            'abilities' => $token->getAbilities(), 'is_agent' => true, 'is_admin' => $this->isGranted('ESCALATED_ADMIN') && EnsureAdminVoter::hasAdminRole($access->findUser($id)), 'token_name' => $token->getName(), 'expires_at' => $token->getExpiresAt()?->format(DATE_ATOM)], 200, ['X-RateLimit-Limit' => '60', 'X-RateLimit-Remaining' => (string) $remaining, 'Cache-Control' => 'no-store']);
     }
 
     #[Route('/auth/exchange', name: 'auth.exchange', methods: ['POST'])]

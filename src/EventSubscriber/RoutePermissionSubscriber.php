@@ -56,7 +56,7 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
         $request = $event->getRequest();
         $route = (string) $request->attributes->get('_route', '');
         $roles = $this->features->rolesPermissions();
-        if (!$roles && !str_starts_with($route, 'escalated.api.tickets.')) {
+        if (!$roles && !str_starts_with($route, 'escalated.api.tickets.') && !str_starts_with($route, 'escalated.api.resources.')) {
             return;
         }
         if (!RoutePermissions::governs($route)) {
@@ -75,6 +75,7 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
         if (null === $granted) {
             return;
         }
+        $request->attributes->set('_staff_grants', $granted);
         $required = RoutePermissions::requiredFor($route, self::payload($request));
         if (null === $required) {
             throw new AccessDeniedHttpException('This route has no permission mapping.');

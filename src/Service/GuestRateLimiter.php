@@ -52,15 +52,15 @@ final class GuestRateLimiter
      *
      * @return int|null null when allowed, otherwise the seconds until the window resets
      */
-    public function attempt(string $scope, string $ip): ?int
+    public function attempt(string $scope, string $ip, ?int &$remaining = null): ?int
     {
-        if (!$this->enabled && !str_starts_with($scope, 'extension_')) {
+        if (!$this->enabled && !str_starts_with($scope, 'extension_') && 'staff_validate' !== $scope) {
             return null;
         }
 
         $limit = match ($scope) {
             'extension_exchange' => 10,
-            'extension_meta', 'extension_revoke' => 60,
+            'extension_meta', 'extension_revoke', 'staff_validate' => 60,
             self::TICKET => $this->ticketsPerMinute,
             self::REQUEST => $this->requestsPerMinute,
             default => $this->repliesPerMinute,
@@ -83,6 +83,7 @@ final class GuestRateLimiter
         $item->set($bucket);
         $item->expiresAfter($retryAfter);
         $this->cache->save($item);
+        $remaining = $limit - $bucket['count'];
 
         return null;
     }

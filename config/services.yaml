@@ -457,6 +457,9 @@ services:
         arguments:
             $userClass: '%escalated.user_class%'
 
+    Escalated\Symfony\Controller\Api\StaffController:
+        tags: ['controller.service_arguments']
+
     Escalated\Symfony\Controller\Api\TicketController:
         tags: ['controller.service_arguments']
 

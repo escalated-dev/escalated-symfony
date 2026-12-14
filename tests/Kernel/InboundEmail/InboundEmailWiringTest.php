@@ -92,6 +92,15 @@ final class InboundEmailWiringTest extends EscalatedWebTestCase
         $ticket = self::entityManager()->getRepository(Ticket::class)->find($body['ticket_id']);
         self::assertInstanceOf(Ticket::class, $ticket);
         self::assertSame('Printer is on fire', $ticket->getSubject());
+        $client->request('POST', self::WEBHOOK.'?adapter=postmark', [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_ESCALATED_INBOUND_SECRET' => 'inbound-test-secret',
+        ], (string) json_encode($this->postmarkPayload()));
+        self::assertResponseStatusCodeSame(202);
+        self::assertSame(1, self::entityManager()->getRepository(Ticket::class)->count([]));
+        $retry = json_decode((string) $client->getResponse()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame($ticket->getId(), $retry['ticket_id']);
+        self::assertSame($body['outcome'], $retry['outcome']);
         self::assertSame('customer@example.com', $ticket->getGuestEmail());
     }
 

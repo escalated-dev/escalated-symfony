@@ -40,6 +40,23 @@ final class InboundReplySenderTest extends EscalatedWebTestCase
         self::assertNull($replies[0]->getAuthorId());
     }
 
+    public function testRetriesKeepOneReplyAndSeparateOtherSenders(): void
+    {
+        $client = $this->client();
+        $ticket = $this->guestTicket('alice@example.com');
+        $address = $this->signedAddress($ticket);
+
+        $first = $this->deliver($client, 'Alice@example.com', $address, messageId: 'retry');
+        $retry = $this->deliver($client, 'alice@example.com', $address, messageId: 'retry');
+        self::assertSame('matched', $retry['status']);
+        self::assertSame($first['reply_id'], $retry['reply_id']);
+        self::assertCount(1, $this->repliesOn($ticket));
+
+        $other = $this->deliver($client, 'bob@example.com', $address, messageId: 'retry');
+        self::assertSame('created', $other['status']);
+        self::assertNotSame($ticket->getId(), $other['ticket_id']);
+    }
+
     public function testAStrangerQuotingTheSubjectReferenceOpensANewTicket(): void
     {
         $client = $this->client();
@@ -254,6 +271,7 @@ final class InboundReplySenderTest extends EscalatedWebTestCase
         string $to,
         string $subject = 'Re: Printer on fire',
         ?string $inReplyTo = null,
+        ?string $messageId = null,
     ): array {
         $headers = [['Name' => 'Message-ID', 'Value' => '<'.bin2hex(random_bytes(8)).'@mail.client>']];
         if (null !== $inReplyTo) {
@@ -265,7 +283,7 @@ final class InboundReplySenderTest extends EscalatedWebTestCase
             'HTTP_X_ESCALATED_INBOUND_SECRET' => self::SECRET,
         ], (string) json_encode([
             'FromName' => 'Sender',
-            'MessageID' => bin2hex(random_bytes(8)),
+            'MessageID' => $messageId ?? bin2hex(random_bytes(8)),
             'FromFull' => ['Email' => $from, 'Name' => 'Sender'],
             'To' => $to,
             'ToFull' => [['Email' => $to, 'Name' => '']],

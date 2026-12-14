@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
+use Escalated\Symfony\Entity\InboundReceipt;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Mail\AgentReplyRejectionNotifier;
 use Escalated\Symfony\Mail\InboundEmailSettings;
@@ -86,6 +89,53 @@ class InboundEmailService
      * skipped).
      */
     public function process(InboundMessage $message): ProcessResult
+    {
+        $id = trim($message->messageId ?? '');
+        if ('' === $id || null === $this->doctrine) {
+            return $this->route($message);
+        }
+
+        $manager = $this->doctrine->getManagerForClass(Ticket::class);
+        if (!$manager instanceof EntityManagerInterface) {
+            throw new \LogicException('Inbound mail requires the ticket entity manager.');
+        }
+        $db = $manager->getConnection();
+        $table = $manager->getClassMetadata(InboundReceipt::class)->getTableName();
+        $key = hash('sha256', self::normalizeEmail($message->fromEmail)."\0".$id);
+
+        // Reserve the key before routing. A failure rolls back the reservation
+        // and any ticket or reply flushed by the service in this transaction.
+        try {
+            return $db->transactional(function () use ($db, $table, $key, $message): ProcessResult {
+                $db->insert($table, ['delivery_key' => $key, 'outcome' => 'pending']);
+                $result = $this->route($message);
+                $db->update($table, [
+                    'outcome' => $result->outcome,
+                    'ticket_id' => $result->ticketId,
+                    'reply_id' => $result->replyId,
+                    'reason' => $result->rejectionReason,
+                ], ['delivery_key' => $key]);
+
+                return $result;
+            });
+        } catch (UniqueConstraintViolationException $conflict) {
+            // PostgreSQL requires the failed transaction to end before this read.
+            $prior = $db->fetchAssociative('SELECT * FROM '.$table.' WHERE delivery_key = ?', [$key]);
+            if (false === $prior) {
+                throw $conflict;
+            }
+
+            return new ProcessResult(
+                $prior['outcome'],
+                null === $prior['ticket_id'] ? null : (int) $prior['ticket_id'],
+                null === $prior['reply_id'] ? null : (int) $prior['reply_id'],
+                [],
+                $prior['reason'],
+            );
+        }
+    }
+
+    private function route(InboundMessage $message): ProcessResult
     {
         // A reply sent to a staff member's own Reply-To. Handled completely
         // here: it posts on the ticket as them or is rejected.

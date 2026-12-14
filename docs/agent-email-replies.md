@@ -98,8 +98,13 @@ than `no`, `Precedence: bulk|junk|auto_reply`, `X-Autoreply`,
 Identity comes from the signed address. `From` and sender authentication only
 confirm it.
 
-The bundle keeps no table of inbound messages, so a rejected message is
-logged as a warning and the webhook answers `202` with
+Migration 20261214000001 adds delivery receipts. The configured service stores a
+hash of the sender and Message-ID with the outcome and record IDs. The receipt
+and ticket or reply commit together. Retries return the stored result without
+repeating notices or attachment downloads. Deliveries without IDs remain
+independent.
+
+A rejected message is logged as a warning and the webhook answers `202` with
 `{"status": "rejected", "outcome": "rejected", "reason": "<code>", ...}`.
 The notice goes to the address stored on the user's account, never to the
 `From` address, at most three per person per hour (counted in the

@@ -111,7 +111,7 @@ final class StaffContract extends McpTestCase
         $this->client->jsonRequest('POST', self::PAGE.'/approve', $data, ['HTTP_X_XSRF_TOKEN' => $csrf, 'HTTP_X_INERTIA' => 'true']);
         self::assertResponseStatusCodeSame(409);
         $location = $this->client->getResponse()->headers->get('X-Inertia-Location');
-        parse_str((string) parse_url($location,PHP_URL_QUERY), $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $params);
 
         return $params['code'];
     }

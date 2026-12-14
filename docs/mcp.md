@@ -190,8 +190,13 @@ implement the same contract.
 
 ### Tools
 
-`tools/list` shows the tools the settings allow and, while roles and
-permissions is on, that the agent has the permissions for.
+`tools/list` filters tools by settings and the current staff member's grants.
+To apply host permissions with built-in roles off, register a service under
+`Escalated\Symfony\Contract\StaffPermissionsInterface`. Its `grants($userKey)`
+method receives the host user key. Return the permitted slugs, such as
+`['ticket.view']`. The same grants apply to MCP and staff ticket API actions.
+An empty list denies operations requiring a grant. Without a service, the
+existing staff checks apply. Built-in roles take precedence when enabled.
 
 | Tool | Arguments | Result | Needs |
 |---|---|---|---|

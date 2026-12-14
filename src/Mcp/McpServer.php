@@ -198,11 +198,11 @@ class McpServer
     }
 
     /**
-     * @return list<string>|null null while roles & permissions is off
+     * @return list<string>|null null when roles and host grants are both absent
      */
     private function grantedPermissions(int|string $userKey): ?array
     {
-        return $this->features->rolesPermissions() ? $this->permissions->ofUserKey($userKey) : null;
+        return $this->features->rolesPermissions() ? $this->permissions->ofUserKey($userKey) : $this->permissions->hostGrants($userKey);
     }
 
     private static function version(): string

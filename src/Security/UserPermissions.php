@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Security;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Escalated\Symfony\Contract\StaffPermissionsInterface;
 use Escalated\Symfony\Entity\Role;
 use Escalated\Symfony\Entity\RoleUser;
 use Symfony\Component\Security\Core\User\UserInterface;
@@ -23,6 +24,7 @@ class UserPermissions
         private readonly EntityManagerInterface $em,
         private readonly AccessFeatures $features,
         private readonly UserKeyResolver $userKeys,
+        private readonly ?StaffPermissionsInterface $staffPermissions = null,
     ) {
     }
 
@@ -57,6 +59,23 @@ class UserPermissions
         sort($slugs);
 
         return $slugs;
+    }
+
+    /** @return list<string>|null Null leaves the existing host staff gates in control. */
+    public function hostGrants(int|string $userKey): ?array
+    {
+        return $this->staffPermissions?->grants($userKey);
+    }
+
+    /** @return list<string>|null */
+    public function hostGrantsFor(UserInterface $user): ?array
+    {
+        if (null === $this->staffPermissions) {
+            return null;
+        }
+        $key = $this->userKeys->resolve($user);
+
+        return null === $key ? [] : $this->hostGrants($key);
     }
 
     public function holds(UserInterface $user, string $slug): bool

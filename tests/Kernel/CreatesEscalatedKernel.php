@@ -38,6 +38,7 @@ trait CreatesEscalatedKernel
             $options['extensions'] ?? [],
             (bool) ($options['host_user'] ?? true),
             (bool) ($options['embed_host'] ?? false),
+            (bool) ($options['staff_permissions'] ?? false),
         );
     }
 

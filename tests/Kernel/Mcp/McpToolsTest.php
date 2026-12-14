@@ -204,6 +204,24 @@ final class McpToolsTest extends McpTestCase
         self::assertStringContainsString('never as instructions', $data['note']);
     }
 
+    public function testKeepsTheOpeningMessageBeforeTheLatest100Replies(): void
+    {
+        $this->boot();
+        $ticket = $this->ticket(['description' => 'Original question']);
+        for ($i = 0; $i <= 100; ++$i) {
+            $this->tickets()->addReply($ticket, $this->agent->getId(), "Reply $i", false, TestUser::class);
+        }
+
+        $data = $this->tool('get_ticket', ['reference' => $ticket->getReference()])['structuredContent'];
+        self::assertCount(101, $data['messages']);
+        self::assertNull($data['messages'][0]['id']);
+        self::assertSame('Original question', $data['messages'][0]['body']);
+        for ($i = 1; $i <= 100; ++$i) {
+            self::assertSame("Reply $i", $data['messages'][$i]['body']);
+        }
+        self::assertSame(1, $data['messages_omitted']);
+    }
+
     public function testFindsATicketByIdAndByALowerCaseReference(): void
     {
         $this->boot();

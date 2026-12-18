@@ -84,7 +84,7 @@ class TicketMailSubscriber implements EventSubscriberInterface
     public function postPersist(PostPersistEventArgs $args): void
     {
         $entity = $args->getObject();
-        if ($entity instanceof Ticket && !ImportContext::isImporting()) {
+        if ($entity instanceof Ticket && !ImportContext::isImporting() && !$entity->isChatActive()) {
             $this->pending[] = ['ticket.created', $entity, []];
         }
     }
@@ -92,6 +92,10 @@ class TicketMailSubscriber implements EventSubscriberInterface
     public function onTicketEvent(TicketWorkflowEvent $event): void
     {
         if (ImportContext::isImporting()) {
+            return;
+        }
+        // The chat may end before the pending mail is flushed.
+        if ('reply.created' === $event->triggerName && $event->ticket->isChatActive()) {
             return;
         }
         if (\in_array($event->triggerName, ['reply.created', 'ticket.assigned', 'ticket.status_changed'], true)) {
@@ -168,17 +172,12 @@ class TicketMailSubscriber implements EventSubscriberInterface
         if (!$reply instanceof Reply || 'reply' !== $reply->getType() || $reply->isInternalNote()) {
             return;
         }
-        // A live chat is answered in the chat, not by mail.
-        if ($ticket->isChatActive()) {
-            return;
-        }
-
         $author = $reply->getAuthorId();
         $requesterId = $ticket->getRequesterId();
         $fromCustomer = $this->isCustomerSide($reply);
 
         $to = [];
-        if ($requesters && !$fromCustomer && !$ticket->isLiveChat() && !TicketMailRecipients::sameUser($author, $requesterId)) {
+        if ($requesters && !$fromCustomer && !TicketMailRecipients::sameUser($author, $requesterId)) {
             $to[] = $this->recipients->requester($ticket);
         }
         if ($agents) {

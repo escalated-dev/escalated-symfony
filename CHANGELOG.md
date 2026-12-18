@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep chat openings and replies out of ticket email while a chat is active. Requesters receive follow-up replies after it ends.
+
 ## [0.3.15] - 2026-12-14
 
 ### Added

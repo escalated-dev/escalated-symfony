@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Read inbound SES messages from a configured S3 bucket. Failed reads return HTTP 500 so SNS can retry. See [setup](docs/agent-email-replies.md#ses-mail-stored-in-s3).
+
 ### Fixed
 
 - Keep chat openings and replies out of ticket email while a chat is active. Requesters receive follow-up replies after it ends.

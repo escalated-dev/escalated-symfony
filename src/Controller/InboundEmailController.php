@@ -69,6 +69,8 @@ final class InboundEmailController extends AbstractController
 
         try {
             $message = $parser->parse($payload);
+        } catch (\Escalated\Symfony\Mail\Inbound\SesStorageException) {
+            return new JsonResponse(['error' => 'stored message unavailable'], JsonResponse::HTTP_INTERNAL_SERVER_ERROR);
         } catch (\Throwable) {
             return new JsonResponse(['error' => 'invalid payload'], JsonResponse::HTTP_BAD_REQUEST);
         }

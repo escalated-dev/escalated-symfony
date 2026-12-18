@@ -17,6 +17,59 @@ class SESInboundParserTest extends TestCase
         $this->parser = new SESInboundParser();
     }
 
+    public function testMissingStorageKeysDoNotCreateAnEmptyTicket(): void
+    {
+        $before = getenv('ESCALATED_SES_S3_BUCKET');
+        putenv('ESCALATED_SES_S3_BUCKET=mail.example.org');
+        try {
+            $action = ['type' => 'S3', 'bucketName' => 'mail.example.org', 'objectKey' => ''];
+            $this->expectException(\RuntimeException::class);
+            $this->parser->parse([
+                'Type' => 'Notification',
+                'Message' => json_encode(['mail' => [], 'receipt' => ['action' => $action]], JSON_THROW_ON_ERROR),
+            ]);
+        } finally {
+            putenv(false === $before ? 'ESCALATED_SES_S3_BUCKET' : 'ESCALATED_SES_S3_BUCKET='.$before);
+        }
+    }
+
+    public function testReadOnlyConfiguredBucketAndRejectPartialResponses(): void
+    {
+        $settings = ['BUCKET' => 'mail.example.org', 'REGION' => 'us-east-1', 'KEY' => 'testkey', 'SECRET' => 'testsecret'];
+        $previous = [];
+        foreach ($settings as $key => $value) {
+            $name = 'ESCALATED_SES_S3_'.$key;
+            $previous[$name] = getenv($name);
+            putenv($name.'='.$value);
+        }
+        $status = 200;
+        $parser = new SESInboundParser(function ($url, $context) use (&$status) {
+            $this->assertSame('https://s3.us-east-1.amazonaws.com/mail.example.org/mail/a%20%2Bb', $url);
+            $this->assertSame(0, stream_context_get_options($context)['http']['follow_location']);
+            $stream = fopen('php://temp', 'w+b');
+            fwrite($stream, "Content-Type: text/plain\r\n\r\nHello");
+            rewind($stream);
+
+            return [$stream, ['HTTP/1.1 '.$status.' Response']];
+        });
+        $parse = static function ($bucket) use ($parser) {
+            $action = ['type' => 'S3', 'bucketName' => $bucket, 'objectKey' => 'mail/a +b'];
+
+            return $parser->parse(['Type' => 'Notification', 'Message' => json_encode(['mail' => [], 'receipt' => ['action' => $action]], JSON_THROW_ON_ERROR)]);
+        };
+        try {
+            $this->assertNull($parse('other')->bodyText);
+            $this->assertSame('Hello', $parse('mail.example.org')->bodyText);
+            $status = 206;
+            $this->expectException(\RuntimeException::class);
+            $parse('mail.example.org');
+        } finally {
+            foreach ($previous as $name => $value) {
+                putenv(false === $value ? $name : $name.'='.$value);
+            }
+        }
+    }
+
     public function testNameIsSes(): void
     {
         $this->assertSame('ses', $this->parser->name());

@@ -34,6 +34,10 @@ use Escalated\Symfony\Mail\SenderAuthentication;
  */
 final class SESInboundParser implements InboundEmailParser
 {
+    public function __construct(private readonly ?\Closure $openStorage = null)
+    {
+    }
+
     public function name(): string
     {
         return 'ses';
@@ -72,7 +76,25 @@ final class SESInboundParser implements InboundEmailParser
         $inReplyTo = self::blankToNull($common['inReplyTo'] ?? null) ?? ($headers['In-Reply-To'] ?? null);
         $references = self::blankToNull($common['references'] ?? null) ?? ($headers['References'] ?? null);
 
-        [$bodyText, $bodyHtml] = self::extractBody((string) ($notification['content'] ?? ''));
+        $content = (string) ($notification['content'] ?? '');
+        $action = $notification['receipt']['action'] ?? [];
+        $stored = '' === $content ? SesStorage::read($action, $this->openStorage) : null;
+        $attachments = [];
+        if (null !== $stored) {
+            $mime = (new \ZBateson\MailMimeParser\MailMimeParser())->parse($stored, true);
+            $bodyText = $mime->getTextContent();
+            $bodyHtml = $mime->getHtmlContent();
+            $remaining = 40 * 1024 * 1024;
+            foreach ($mime->getAllAttachmentParts() as $part) {
+                $data = $part->getContent();
+                if (null === $data || count($attachments) >= 100 || ($remaining -= strlen($data)) < 0) {
+                    throw new SesStorageException('Invalid SES attachment.');
+                }
+                $attachments[] = new InboundAttachment($part->getFilename() ?: 'attachment', $part->getContentType(), strlen($data), $data);
+            }
+        } else {
+            [$bodyText, $bodyHtml] = self::extractBody('UTF-8' === ($action['encoding'] ?? null) ? base64_encode($content) : $content);
+        }
 
         return new InboundMessage(
             fromEmail: $fromEmail,
@@ -85,7 +107,7 @@ final class SESInboundParser implements InboundEmailParser
             inReplyTo: $inReplyTo,
             references: $references,
             headers: $headers,
-            attachments: [],
+            attachments: $attachments,
             authentication: self::authentication($notification, $mail),
         );
     }

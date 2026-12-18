@@ -105,6 +105,31 @@ final class TicketNotificationMailTest extends EscalatedKernelTestCase
         self::assertStringContainsString('/support/customer/tickets/'.$ticket->getReference(), (string) self::to($sent, 'customer@example.test')->getTextBody());
     }
 
+    public function testChatOpeningAndRepliesStayInChatUntilItEnds(): void
+    {
+        $this->bothOn();
+        $ticket = (new Ticket())
+            ->setSubject('Chat')
+            ->setDescription('Hello')
+            ->setReference('ESC-'.random_int(10000, 99999))
+            ->setChannel(Ticket::CHANNEL_CHAT)
+            ->setStatus(Ticket::STATUS_LIVE)
+            ->setRequesterId((int) $this->customer->getId())
+            ->setRequesterClass(TestUser::class)
+            ->setAssignedTo((int) $this->agent->getId());
+        $em = static::entityManager();
+        $em->persist($ticket);
+        $em->flush();
+        self::assertSame([], $this->sent());
+
+        $this->tickets()->addReply($ticket, $this->agent->getId(), 'In chat', authorClass: TestUser::class);
+        $ticket->setChatEndedAt(new \DateTimeImmutable())->setStatus(Ticket::STATUS_OPEN);
+        self::assertSame([], $this->sent());
+
+        $this->tickets()->addReply($ticket, $this->agent->getId(), 'Following up', authorClass: TestUser::class);
+        self::assertSame(['customer@example.test'], self::addresses($this->sent()));
+    }
+
     public function testAGuestTicketConfirmationGoesToTheGuestEmail(): void
     {
         $this->bothOn();

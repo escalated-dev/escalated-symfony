@@ -2,13 +2,24 @@
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-19
+
 ### Added
 
-- Read inbound SES messages from a configured S3 bucket. Failed reads return HTTP 500 so SNS can retry. See [setup](docs/agent-email-replies.md#ses-mail-stored-in-s3).
+- Read inbound SES messages from a configured S3 bucket. Failed reads return HTTP 500 so SNS can retry. See [setup](https://github.com/escalated-dev/escalated-symfony/blob/v0.3.16/docs/agent-email-replies.md#ses-mail-stored-in-s3).
 
 ### Fixed
 
 - Keep chat openings and replies out of ticket email while a chat is active. Requesters receive follow-up replies after it ends.
+
+### Upgrading
+
+- This patch adds no database migrations.
+- Use `@escalated-dev/escalated` 0.12.14 or later for shared pages.
+- The relay must verify SNS signatures before forwarding the inbound secret. Staff mentions and ticket email follow ticket visibility, and internal notes stay out of notification mail. MCP requests require a current staff owner, and MCP credentials cannot download attachments. Revoke bearer credentials when deactivating a host account.
+- `notify_agents_by_email` and `notify_requesters_by_email` control delivery. The Symfony workflow engine does not implement Laravel's `send_notification` mail action.
+- S3 retrieval stays off unless you configure a bucket. Allow the reader to access only the mail prefix.
+- AI assist (`ai_enabled`), the MCP server (`mcp_enabled`) and agent replies by email (`agent_replies_enabled`) remain off by default. Each has its own admin setting.
 
 ## [0.3.15] - 2026-12-14
 

@@ -147,7 +147,11 @@ final class StaffController extends AbstractController
     {
         $ticket = $this->ticket($reference);
         $actor = $this->actor();
-        $id = $request->getPayload()->getInt('macro_id');
+        $raw = $request->getPayload()->all()['macro_id'] ?? null;
+        if (!is_int($raw) && !(is_string($raw) && ctype_digit($raw))) {
+            return $this->invalid('macro_id');
+        }
+        $id = (int) $raw;
         foreach ($this->macros->listForAgent($actor) as $macro) {
             if ($macro->getId() !== $id) {
                 continue;
@@ -168,10 +172,11 @@ final class StaffController extends AbstractController
             }
             $this->macros->apply($macro, $ticket, $actor);
 
-            return $this->json(['message' => 'Applied '.$macro->getName().'.']);
+            return $this->json(['message' => sprintf('Macro "%s" applied.', $macro->getName())]);
         }
 
-        return $this->invalid('macro_id');
+        // Unknown, or neither shared nor the caller's: the same 404 either way.
+        return $this->json(['message' => 'Macro not found.'], 404);
     }
 
     #[Route('/tickets/{reference}', name: 'tickets.delete', methods: ['DELETE'])]

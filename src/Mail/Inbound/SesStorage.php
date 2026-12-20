@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Psr\Log\LoggerInterface;
+
 final class SesStorage
 {
     private const MAX_BYTES = 40 * 1024 * 1024;
@@ -19,18 +21,29 @@ final class SesStorage
     }
 
     /** Only call after authentication of the inbound notification. */
-    public static function read(array $action, ?\Closure $open = null): ?string
+    public static function read(array $action, ?\Closure $open = null, ?LoggerInterface $logger = null): ?string
     {
-        $bucket = getenv('ESCALATED_SES_S3_BUCKET');
-        if ('S3' !== ($action['type'] ?? null) || !$bucket || ($action['bucketName'] ?? null) !== $bucket) {
+        if ('S3' !== ($action['type'] ?? null)) {
+            return null;
+        }
+        $bucket = self::env('ESCALATED_SES_S3_BUCKET');
+        $notifiedBucket = is_string($action['bucketName'] ?? null) ? $action['bucketName'] : '';
+        if (null === $bucket) {
+            $logger?->warning('[SESInboundParser] SES stored this message in S3, but ESCALATED_SES_S3_BUCKET is not set; it is processed without its body or attachments.', ['bucket' => $notifiedBucket]);
+
+            return null;
+        }
+        if ($notifiedBucket !== $bucket) {
+            $logger?->warning('[SESInboundParser] SES notification names a bucket other than ESCALATED_SES_S3_BUCKET; the message was not read.', ['bucket' => $notifiedBucket]);
+
             return null;
         }
 
         $key = $action['objectKey'] ?? null;
-        $region = getenv('ESCALATED_SES_S3_REGION') ?: getenv('ESCALATED_SES_REGION') ?: 'us-east-1';
-        $id = getenv('ESCALATED_SES_S3_KEY') ?: getenv('AWS_ACCESS_KEY_ID');
-        $secret = getenv('ESCALATED_SES_S3_SECRET') ?: getenv('AWS_SECRET_ACCESS_KEY');
-        $token = getenv('ESCALATED_SES_S3_SESSION_TOKEN') ?: getenv('AWS_SESSION_TOKEN') ?: null;
+        $region = self::env('ESCALATED_SES_S3_REGION') ?? self::env('ESCALATED_SES_REGION') ?? 'us-east-1';
+        $id = self::env('ESCALATED_SES_S3_KEY') ?? self::env('AWS_ACCESS_KEY_ID');
+        $secret = self::env('ESCALATED_SES_S3_SECRET') ?? self::env('AWS_SECRET_ACCESS_KEY');
+        $token = self::env('ESCALATED_SES_S3_SESSION_TOKEN') ?? self::env('AWS_SESSION_TOKEN');
         if (!$id || !$secret || !is_string($key) || '' === $key
             || !preg_match('/^[a-z0-9-]+$/D', $region) || !preg_match('/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/D', $bucket)
             || preg_match('~(?:^|/)\.{1,2}(?:/|$)~', $key) || preg_match('/[\r\n]/', $id.($token ?? ''))) {
@@ -44,6 +57,17 @@ final class SesStorage
         $headers['accept-encoding'] = 'identity';
 
         return self::download('https://'.$host.$path, $headers, $open);
+    }
+
+    /**
+     * A setting from $_ENV (where Symfony's Dotenv puts .env values) or the
+     * process environment. Empty values count as unset.
+     */
+    private static function env(string $name): ?string
+    {
+        $value = $_ENV[$name] ?? getenv($name);
+
+        return is_string($value) && '' !== $value ? $value : null;
     }
 
     /** @param array<string, string> $headers */

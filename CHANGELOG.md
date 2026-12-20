@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Read the SES S3 settings (`ESCALATED_SES_S3_*`, `AWS_*`) from `.env` as well as the process environment. Log a warning when SES stores a message in S3 but no bucket is configured, or the notification names a different bucket.
+- Read inline SES mail sent with UTF-8 encoding, or with no encoding as in the SES sample notification, as raw MIME. Only base64 content is decoded, so these messages no longer arrive without a body.
+- Keep stored SES mail with more than 100 attachments or over 40 MiB of attachments. Extra attachments are dropped and logged instead of failing the webhook with HTTP 500.
+
 ## [0.3.16] - 2026-12-19
 
 ### Added

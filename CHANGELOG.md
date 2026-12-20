@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Staff API `POST /tickets/{reference}/macro` now answers `Macro "<name>" applied.` as staff API contract v1 says. An unknown macro, or one that is neither shared nor yours, is 404 instead of 422. A missing or non-integer `macro_id` is still 422.
+
 ### Documentation
 
 - The quick start and getting started guide add the GitHub repository as a Composer VCS repository before `composer require`, because the package is not on Packagist.

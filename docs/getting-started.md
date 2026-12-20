@@ -10,9 +10,17 @@
 
 ## Installation
 
+The package is not on Packagist. Add the GitHub repository to your app's
+`composer.json` as a VCS repository, then require a tagged release:
+
 ```bash
-composer require escalated-dev/escalated-symfony
+composer config repositories.escalated-symfony vcs https://github.com/escalated-dev/escalated-symfony.git
+composer require escalated-dev/escalated-symfony:^0.3.16
 ```
+
+`composer update` then picks up later 0.3.x releases from the same repository.
+Once the package is published to Packagist, the repository entry is no longer
+needed and `composer require escalated-dev/escalated-symfony` is enough.
 
 ### 1. Register the bundle
 

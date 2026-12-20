@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- The quick start and getting started guide add the GitHub repository as a Composer VCS repository before `composer require`, because the package is not on Packagist.
+
 ## [0.3.16] - 2026-12-19
 
 ### Added

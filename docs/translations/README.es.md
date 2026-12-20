@@ -149,7 +149,8 @@
 ## Inicio rápido
 
 ```bash
-composer require escalated-dev/escalated-symfony
+composer config repositories.escalated-symfony vcs https://github.com/escalated-dev/escalated-symfony.git
+composer require escalated-dev/escalated-symfony:^0.3.16
 composer require rompetomp/inertia-bundle
 php bin/console doctrine:migrations:migrate
 ```

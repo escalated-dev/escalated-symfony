@@ -22,6 +22,29 @@ final class StaffActionsTest extends McpTestCase
         }
     }
 
+    public function testMacroRouteAnswersAsTheStaffContractSays(): void
+    {
+        $this->boot();
+        $ticket = $this->ticket();
+        $other = $this->agent('other@example.test');
+        $shared = (new Macro())->setName('Raise priority')->setIsShared(true)->setActions([['type' => 'priority', 'value' => 'high']]);
+        $private = (new Macro())->setName('Private')->setIsShared(false)->setCreatedBy($other->getId())->setActions([['type' => 'priority', 'value' => 'urgent']]);
+        static::entityManager()->persist($shared);
+        static::entityManager()->persist($private);
+        static::entityManager()->flush();
+        $token = $this->tokens()->createToken($this->agent->getId(), 'Staff', ['agent'])['plainTextToken'];
+        $url = '/support/api/v1/tickets/'.$ticket->getReference().'/macro';
+        foreach ([[['macro_id' => $private->getId()], 404], [['macro_id' => 2147483000], 404], [[], 422], [['macro_id' => 'abc'], 422]] as [$body, $status]) {
+            $this->client->jsonRequest('POST', $url, $body, ['HTTP_AUTHORIZATION' => 'Bearer '.$token]);
+            self::assertResponseStatusCodeSame($status, json_encode($body));
+        }
+        $this->client->jsonRequest('POST', $url, ['macro_id' => $shared->getId()], ['HTTP_AUTHORIZATION' => 'Bearer '.$token]);
+        self::assertResponseIsSuccessful();
+        self::assertSame(['message' => 'Macro "Raise priority" applied.'], json_decode((string) $this->client->getResponse()->getContent(), true));
+        $ticket = static::entityManager()->find(Ticket::class, $ticket->getId());
+        self::assertSame(Ticket::PRIORITY_HIGH, $ticket->getPriority());
+    }
+
     public function testRestrictedAgentCannotCloseThroughMacroOrWriteNotes(): void
     {
         $this->boot(['access' => ['roles_permissions' => true]]);

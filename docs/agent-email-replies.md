@@ -222,9 +222,12 @@ files. The reader expects raw MIME and cannot decrypt SES client-side encryption
 Set `ESCALATED_SES_S3_BUCKET` to that exact bucket and `ESCALATED_SES_S3_REGION`
 to its region. Use `ESCALATED_SES_S3_KEY`, `ESCALATED_SES_S3_SECRET` and optionally
 `ESCALATED_SES_S3_SESSION_TOKEN`, or the standard `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. Keep credentials outside source control.
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. These are read from `.env`
+(through `$_ENV`) or the process environment. Keep credentials outside source control.
 
 Inline content takes precedence. With no bucket or a different bucket, the
-adapter makes no S3 request and retains its previous behavior. For the configured
-bucket, a failed, incomplete, empty or oversized read (over 40 MiB) returns HTTP
-500 so SNS can retry before a ticket is created.
+adapter makes no S3 request, logs a warning and processes the notification
+without a body. For the configured bucket, a failed, incomplete, empty or
+oversized read (over 40 MiB) returns HTTP 500 so SNS can retry before a ticket
+is created. The ticket keeps the first 100 attachments, up to 40 MiB in total;
+the rest are dropped and logged.

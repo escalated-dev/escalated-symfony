@@ -245,6 +245,167 @@ class SESInboundParserTest extends TestCase
         ]);
     }
 
+    /**
+     * The SNS action's encoding is "UTF8" (the default) or "BASE64"; the
+     * sample notification in the SES documentation carries raw MIME and
+     * no encoding at all.
+     */
+    public function testInlineUtf8ContentIsReadAsRawMime(): void
+    {
+        $mime = "From: alice@example.com\r\nSubject: Hi\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nCaf\u{e9} body\r\n";
+
+        foreach ([['type' => 'SNS', 'encoding' => 'UTF8'], ['type' => 'SNS', 'encoding' => 'UTF-8'], ['type' => 'SNS']] as $action) {
+            $msg = $this->parser->parse([
+                'Type' => 'Notification',
+                'Message' => json_encode(['mail' => [], 'receipt' => ['action' => $action], 'content' => $mime], JSON_THROW_ON_ERROR),
+            ]);
+            $this->assertSame("Caf\u{e9} body", trim((string) $msg->bodyText), json_encode($action, JSON_THROW_ON_ERROR));
+        }
+    }
+
+    public function testInlineBase64ContentIsDecoded(): void
+    {
+        $mime = "From: alice@example.com\r\nContent-Type: text/plain\r\n\r\nEncoded body";
+
+        foreach (['BASE64', 'Base64'] as $encoding) {
+            $msg = $this->parser->parse([
+                'Type' => 'Notification',
+                'Message' => json_encode([
+                    'mail' => [],
+                    'receipt' => ['action' => ['type' => 'SNS', 'encoding' => $encoding]],
+                    'content' => base64_encode($mime),
+                ], JSON_THROW_ON_ERROR),
+            ]);
+            $this->assertSame('Encoded body', $msg->bodyText);
+        }
+    }
+
+    public function testStorageSettingsAreReadFromDotenvVariables(): void
+    {
+        $this->withEnv(['ESCALATED_SES_S3_BUCKET' => 'mail-bucket', 'ESCALATED_SES_S3_REGION' => 'eu-west-1', 'ESCALATED_SES_S3_KEY' => 'key', 'ESCALATED_SES_S3_SECRET' => 'secret'], function (): void {
+            $requested = null;
+            $parser = new SESInboundParser(static function ($url) use (&$requested) {
+                $requested = $url;
+                $stream = fopen('php://temp', 'w+b');
+                fwrite($stream, "Content-Type: text/plain\r\n\r\nStored body");
+                rewind($stream);
+
+                return [$stream, ['HTTP/1.1 200 OK']];
+            });
+
+            $msg = $parser->parse(self::s3Notification('mail-bucket', 'inbound/abc'));
+
+            $this->assertSame('https://mail-bucket.s3.eu-west-1.amazonaws.com/inbound/abc', $requested);
+            $this->assertSame('Stored body', $msg->bodyText);
+        });
+    }
+
+    public function testStoredMessageWithoutConfiguredBucketLogsAWarning(): void
+    {
+        $this->withEnv(['ESCALATED_SES_S3_BUCKET' => null], function (): void {
+            $logger = new class extends \Psr\Log\AbstractLogger {
+                /** @var list<array{0: string, 1: string}> */
+                public array $records = [];
+
+                public function log($level, \Stringable|string $message, array $context = []): void
+                {
+                    $this->records[] = [(string) $level, (string) $message];
+                }
+            };
+            $parser = new SESInboundParser(null, $logger);
+
+            $msg = $parser->parse(self::s3Notification('mail-bucket', 'inbound/abc'));
+
+            $this->assertNull($msg->bodyText);
+            $this->assertCount(1, $logger->records);
+            $this->assertSame('warning', $logger->records[0][0]);
+            $this->assertStringContainsString('ESCALATED_SES_S3_BUCKET', $logger->records[0][1]);
+        });
+    }
+
+    public function testExtraStoredAttachmentsAreDroppedAndLogged(): void
+    {
+        $boundary = 'b1';
+        $mime = "Content-Type: multipart/mixed; boundary=\"{$boundary}\"\r\n\r\n"
+            ."--{$boundary}\r\nContent-Type: text/plain\r\n\r\nKeep me\r\n";
+        for ($i = 1; $i <= 102; ++$i) {
+            $mime .= "--{$boundary}\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"f{$i}.txt\"\r\n\r\nfile {$i}\r\n";
+        }
+        $mime .= "--{$boundary}--\r\n";
+
+        $this->withEnv(['ESCALATED_SES_S3_BUCKET' => 'mail-bucket', 'ESCALATED_SES_S3_KEY' => 'key', 'ESCALATED_SES_S3_SECRET' => 'secret'], function () use ($mime): void {
+            $logger = new class extends \Psr\Log\AbstractLogger {
+                /** @var list<string> */
+                public array $messages = [];
+
+                public function log($level, \Stringable|string $message, array $context = []): void
+                {
+                    $this->messages[] = $level.': '.$message;
+                }
+            };
+            $parser = new SESInboundParser(static function () use ($mime) {
+                $stream = fopen('php://temp', 'w+b');
+                fwrite($stream, $mime);
+                rewind($stream);
+
+                return [$stream, ['HTTP/1.1 200 OK']];
+            }, $logger);
+
+            $msg = $parser->parse(self::s3Notification('mail-bucket', 'inbound/abc'));
+
+            $this->assertSame('Keep me', trim((string) $msg->bodyText));
+            $this->assertCount(100, $msg->attachments);
+            $this->assertSame('f100.txt', $msg->attachments[99]->name);
+            $this->assertCount(1, $logger->messages);
+            $this->assertStringStartsWith('warning: ', $logger->messages[0]);
+        });
+    }
+
+    /** @return array<string, mixed> */
+    private static function s3Notification(string $bucket, string $key): array
+    {
+        return [
+            'Type' => 'Notification',
+            'Message' => json_encode(['mail' => [], 'receipt' => ['action' => ['type' => 'S3', 'bucketName' => $bucket, 'objectKey' => $key]]], JSON_THROW_ON_ERROR),
+        ];
+    }
+
+    /**
+     * Sets variables the way Symfony's Dotenv does since 5.0: in $_ENV
+     * and $_SERVER only, never through putenv().
+     *
+     * @param array<string, ?string> $values null unsets the variable
+     */
+    private function withEnv(array $values, \Closure $test): void
+    {
+        $names = array_merge(array_keys($values), ['ESCALATED_SES_S3_BUCKET', 'ESCALATED_SES_S3_REGION', 'ESCALATED_SES_REGION', 'ESCALATED_SES_S3_KEY', 'ESCALATED_SES_S3_SECRET', 'ESCALATED_SES_S3_SESSION_TOKEN', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN']);
+        $saved = [];
+        foreach (array_unique($names) as $name) {
+            $saved[$name] = [$_ENV[$name] ?? null, $_SERVER[$name] ?? null, getenv($name)];
+            unset($_ENV[$name], $_SERVER[$name]);
+            putenv($name);
+        }
+        foreach ($values as $name => $value) {
+            if (null !== $value) {
+                $_ENV[$name] = $_SERVER[$name] = $value;
+            }
+        }
+        try {
+            $test();
+        } finally {
+            foreach ($saved as $name => [$env, $server, $process]) {
+                unset($_ENV[$name], $_SERVER[$name]);
+                if (null !== $env) {
+                    $_ENV[$name] = $env;
+                }
+                if (null !== $server) {
+                    $_SERVER[$name] = $server;
+                }
+                putenv(false === $process ? $name : $name.'='.$process);
+            }
+        }
+    }
+
     public function testFallsBackToHeadersArrayForThreadingFields(): void
     {
         $envelope = [

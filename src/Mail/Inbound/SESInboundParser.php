@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Mail\Inbound;
 
 use Escalated\Symfony\Mail\SenderAuthentication;
+use Psr\Log\LoggerInterface;
 
 /**
  * Parses AWS SES inbound mail delivered via SNS HTTP subscription.
@@ -25,17 +26,45 @@ use Escalated\Symfony\Mail\SenderAuthentication;
  *     {@code mail.headers} when {@code commonHeaders} doesn't
  *     surface a threading field.
  *
- * Best-effort MIME body extraction from the base64-encoded
- * {@code content} field when SES is configured with
- * {@code action.type=SNS} / {@code encoding=BASE64}. Hand-rolled
+ * Best-effort MIME body extraction from the {@code content} field
+ * when SES is configured with {@code action.type=SNS} (raw MIME for
+ * {@code encoding=UTF8}, base64 for {@code encoding=BASE64}). Hand-rolled
  * splitter (no external MIME dep) handles single-part
  * {@code text/plain}, {@code text/html}, {@code multipart/alternative},
  * and {@code quoted-printable} transfer encoding.
  */
 final class SESInboundParser implements InboundEmailParser
 {
-    public function __construct(private readonly ?\Closure $openStorage = null)
+    private const MAX_ATTACHMENTS = 100;
+
+    private const MAX_ATTACHMENT_BYTES = 40 * 1024 * 1024;
+
+    public function __construct(
+        private readonly ?\Closure $openStorage = null,
+        private readonly ?LoggerInterface $logger = null,
+    ) {
+    }
+
+    /**
+     * The raw MIME of an SNS action notification. The action's encoding
+     * is "BASE64" or "UTF8" (the default); the sample notification in the
+     * SES documentation has none and carries raw MIME. Base64 is decoded;
+     * anything else is raw MIME, except that content with no encoding which
+     * is entirely valid base64 is still decoded, as earlier releases did.
+     *
+     * @param array<string, mixed> $action
+     */
+    private static function inlineMime(string $content, array $action): string
     {
+        $encoding = strtoupper((string) ($action['encoding'] ?? ''));
+        if ('BASE64' === $encoding || '' === $encoding) {
+            $decoded = base64_decode($content, true);
+            if (false !== $decoded) {
+                return $decoded;
+            }
+        }
+
+        return $content;
     }
 
     public function name(): string
@@ -77,23 +106,33 @@ final class SESInboundParser implements InboundEmailParser
         $references = self::blankToNull($common['references'] ?? null) ?? ($headers['References'] ?? null);
 
         $content = (string) ($notification['content'] ?? '');
-        $action = $notification['receipt']['action'] ?? [];
-        $stored = '' === $content ? SesStorage::read($action, $this->openStorage) : null;
+        $action = is_array($notification['receipt']['action'] ?? null) ? $notification['receipt']['action'] : [];
+        $stored = '' === $content ? SesStorage::read($action, $this->openStorage, $this->logger) : null;
         $attachments = [];
         if (null !== $stored) {
             $mime = (new \ZBateson\MailMimeParser\MailMimeParser())->parse($stored, true);
             $bodyText = $mime->getTextContent();
             $bodyHtml = $mime->getHtmlContent();
-            $remaining = 40 * 1024 * 1024;
+            $remaining = self::MAX_ATTACHMENT_BYTES;
+            $dropped = 0;
             foreach ($mime->getAllAttachmentParts() as $part) {
                 $data = $part->getContent();
-                if (null === $data || count($attachments) >= 100 || ($remaining -= strlen($data)) < 0) {
-                    throw new SesStorageException('Invalid SES attachment.');
+                if (null === $data || count($attachments) >= self::MAX_ATTACHMENTS || strlen($data) > $remaining) {
+                    ++$dropped;
+                    continue;
                 }
+                $remaining -= strlen($data);
                 $attachments[] = new InboundAttachment($part->getFilename() ?: 'attachment', $part->getContentType(), strlen($data), $data);
             }
+            if ($dropped > 0) {
+                $this->logger?->warning('[SESInboundParser] Dropped {dropped} attachment(s) from a stored SES message: over the limit of {max} attachments or {bytes} bytes, or unreadable.', [
+                    'dropped' => $dropped,
+                    'max' => self::MAX_ATTACHMENTS,
+                    'bytes' => self::MAX_ATTACHMENT_BYTES,
+                ]);
+            }
         } else {
-            [$bodyText, $bodyHtml] = self::extractBody('UTF-8' === ($action['encoding'] ?? null) ? base64_encode($content) : $content);
+            [$bodyText, $bodyHtml] = self::extractBody(self::inlineMime($content, $action));
         }
 
         return new InboundMessage(
@@ -191,20 +230,15 @@ final class SESInboundParser implements InboundEmailParser
     }
 
     /**
-     * Decode the base64 {@code content} field and extract
-     * {@code text/plain} + {@code text/html} parts. Returns
-     * {@code [null, null]} when content is absent, malformed, or the
-     * MIME parse fails.
+     * Extract {@code text/plain} + {@code text/html} parts from the raw
+     * MIME. Returns {@code [null, null]} when content is absent,
+     * malformed, or the MIME parse fails.
      *
      * @return array{0: ?string, 1: ?string}
      */
-    private static function extractBody(string $contentBase64): array
+    private static function extractBody(string $raw): array
     {
-        if ('' === $contentBase64) {
-            return [null, null];
-        }
-        $raw = base64_decode($contentBase64, true);
-        if (false === $raw) {
+        if ('' === $raw) {
             return [null, null];
         }
 

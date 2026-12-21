@@ -150,13 +150,16 @@
 
 The shared agent and admin pages require `@escalated-dev/escalated` 0.12.14 or later.
 
+The package is not on Packagist, so add the GitHub repository first (`composer update` follows later 0.3.x tags from it):
+
 ```bash
-composer require escalated-dev/escalated-symfony
+composer config repositories.escalated-symfony vcs https://github.com/escalated-dev/escalated-symfony.git
+composer require escalated-dev/escalated-symfony:^0.3.16
 composer require rompetomp/inertia-bundle
 php bin/console doctrine:migrations:migrate
 ```
 
-Before migrating, add `config/packages/escalated.yaml` and import the bundle's routes in `config/routes/escalated.yaml`. Needs PHP 8.2+ and Symfony 6.4 or 7.x. The [getting started guide](docs/getting-started.md) has both files, security roles and the scheduled commands. Run `php bin/console escalated:doctor` to check the setup.
+Before migrating, add `config/packages/escalated.yaml` and import the bundle's routes in `config/routes/escalated.yaml`. Needs PHP 8.2+ and Symfony 6.4 or 7.x. The [getting started guide](docs/getting-started.md) has both files, security roles and the scheduled commands. Run `php bin/console escalated:doctor` to check the setup. Once the package is published to Packagist, `composer require escalated-dev/escalated-symfony` works without the repository entry.
 
 ### Required: schedule the recurring jobs
 

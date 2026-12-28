@@ -595,6 +595,32 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertTrue($this->enrolment($this->agent)?->isConfirmed());
     }
 
+    /** A setup beside a confirmed enrolment is confirmed, and its code refused. */
+    public function testARefusedSecondRoundKeepsTheConfirmedEnrolment(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $connection = static::entityManager()->getConnection();
+        $this->service()->begin($userId);
+        $connection->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
+        $first = (int) $connection->fetchOne('SELECT id FROM escalated_two_factors');
+        static::entityManager()->clear();
+        $pending = (new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x');
+        static::entityManager()->persist($pending);
+        static::entityManager()->flush();
+
+        $rounds = 0;
+        $errors = $this->service()->removeChecked($userId, static function () use (&$rounds, $connection): ?array {
+            $connection->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
+
+            return 1 === ++$rounds ? null : ['code' => 'refused'];
+        });
+
+        self::assertSame(['code' => 'refused'], $errors);
+        self::assertSame(2, $rounds);
+        self::assertSame([$first, $pending->getId()], array_map('intval', $connection->fetchFirstColumn('SELECT id FROM escalated_two_factors ORDER BY id')));
+    }
+
     public function testASetupConfirmedMeanwhileIsNotRemovedWithoutACode(): void
     {
         $this->boot();

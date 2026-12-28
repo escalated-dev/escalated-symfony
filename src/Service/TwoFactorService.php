@@ -140,9 +140,14 @@ class TwoFactorService
 
                 // Before the deletes: after a rollback they are read anew.
                 array_walk($rows, fn (TwoFactor $row) => $this->em->detach($row));
+                // Unfinished setups first: a confirmed enrolment goes only
+                // when no other round, which may refuse the code, follows.
+                usort($rows, static fn (TwoFactor $a, TwoFactor $b): int => $a->isConfirmed() <=> $b->isConfirmed());
                 $changed = false;
                 foreach ($rows as $row) {
-                    $changed = !$this->deleteAsRead($row) || $changed;
+                    if ($changed = !$this->deleteAsRead($row)) {
+                        break;
+                    }
                 }
             } while ($changed);
 

@@ -499,7 +499,40 @@ final class TwoFactorTest extends EscalatedWebTestCase
         }
     }
 
-    /** Without row locks (SQLite) the setup can be confirmed after it was read. */
+    /** Two sign-ins read the same enrolment and use a different code each. */
+    public function testTwoRecoveryCodesUsedFromTheSameReadingBothPass(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $first = $this->enrolment($this->agent);
+        self::assertNotNull($first);
+        $second = clone $first;
+
+        self::assertTrue($this->service()->useRecoveryCode($first, $this->codes[0]));
+        self::assertTrue($this->service()->useRecoveryCode($second, $this->codes[1]));
+        static::entityManager()->clear();
+        $stored = $this->enrolment($this->agent);
+        self::assertNotNull($stored);
+        self::assertSame(\array_slice($this->codes, 2), $this->service()->recoveryCodesOf($stored));
+    }
+
+    /** The lock is a write before the first read, and changes no visible value. */
+    public function testARefusedCodeChangesNothingInTheRow(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $connection = static::entityManager()->getConnection();
+        $connection->executeStatement("UPDATE escalated_two_factors SET updated_at = '2026-01-02 03:04:05'");
+        $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors');
+        static::entityManager()->clear();
+
+        $twoFactor = $this->enrolment($this->agent);
+        self::assertNotNull($twoFactor);
+        self::assertFalse($this->service()->useRecoveryCode($twoFactor, 'wrong'));
+        self::assertSame($before, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors'));
+    }
+
+    /** The setup is confirmed right after the removal has read it. */
     public function testASetupConfirmedAfterItWasReadIsNotRemovedWithoutACode(): void
     {
         $this->boot();

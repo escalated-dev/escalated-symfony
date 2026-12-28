@@ -8,6 +8,7 @@ use Escalated\Symfony\Entity\TwoFactor;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\RateLimiter\RateLimit;
 
 /**
  * The check of a submitted `code` or `recovery_code`, shared by the challenge
@@ -22,7 +23,7 @@ trait ChecksTwoFactorCode
      */
     private function tooManyTwoFactorAttempts(int|string $userKey): ?Response
     {
-        $limit = $this->limiter->create('user-'.$userKey)->consume();
+        $limit = $this->twoFactor->countAttempt($userKey, fn (): RateLimit => $this->limiter->create('user-'.$userKey)->consume());
         if ($limit->isAccepted()) {
             return null;
         }

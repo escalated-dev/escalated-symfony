@@ -21,6 +21,8 @@ use PragmaRX\Google2FA\Google2FA;
  */
 final class TwoFactorServiceTest extends TestCase
 {
+    private ?TwoFactor $stored = null;
+
     public function testItAcceptsTheRfc6238TestVector(): void
     {
         // RFC 6238 appendix B, SHA-1: T = 59 s gives 94287082 (8 digits),
@@ -115,16 +117,19 @@ final class TwoFactorServiceTest extends TestCase
 
     private function service(): TwoFactorService
     {
-        // The conditional update of a used code changes its one row.
+        // Codes are used on the row read again under the lock.
         $query = $this->createMock(Query::class);
-        $query->method('execute')->willReturn(1);
+        $query->method('setHint')->willReturnSelf();
+        $query->method('setLockMode')->willReturnSelf();
+        $query->method('getResult')->willReturnCallback(fn (): array => [$this->stored]);
         $builder = $this->createMock(QueryBuilder::class);
-        foreach (['update', 'set', 'where', 'andWhere', 'setParameter'] as $method) {
+        foreach (['select', 'from', 'update', 'set', 'where', 'setParameter', 'orderBy'] as $method) {
             $builder->method($method)->willReturnSelf();
         }
         $builder->method('getQuery')->willReturn($query);
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('createQueryBuilder')->willReturn($builder);
+        $em->method('wrapInTransaction')->willReturnCallback(static fn (callable $func): mixed => $func($em));
 
         return new TwoFactorService($em, new SecretSealer('test-kernel-secret'));
     }
@@ -136,6 +141,7 @@ final class TwoFactorServiceTest extends TestCase
         $store->invoke($service, $twoFactor, $secret);
         $codes = new \ReflectionMethod($service, 'storeRecoveryCodes');
         $codes->invoke($service, $twoFactor, $service->generateRecoveryCodes());
+        $this->stored = $twoFactor;
 
         return $twoFactor;
     }

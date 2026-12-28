@@ -17,6 +17,7 @@
 
 - Turning two-factor off needs an authenticator or recovery code. The attempts count towards the same limit as the challenge, 5 per minute per user, also for simultaneous requests. An unfinished setup is still removed without a code.
 - An authenticator or recovery code can be used only once, also by two sign-ins at the same moment.
+- Confirming a two-factor setup that was removed or replaced at the same moment no longer reports that two-factor is on. A new setup no longer deletes one that was just confirmed.
 
 ### Upgrading
 

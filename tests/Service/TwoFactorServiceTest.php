@@ -127,9 +127,9 @@ final class TwoFactorServiceTest extends TestCase
         foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {
             $builder->method($method)->willReturnSelf();
         }
-        $new = null;
+        $new = [];
         $builder->method('setParameter')->willReturnCallback(static function (string $key, mixed $value) use (&$new, $builder): QueryBuilder {
-            $new = 'new' === $key ? $value : $new;
+            $new[$key] = $value;
 
             return $builder;
         });
@@ -140,7 +140,8 @@ final class TwoFactorServiceTest extends TestCase
         $em->method('createQueryBuilder')->willReturn($builder);
         $em->method('getConnection')->willReturn($connection);
         $em->method('refresh')->willReturnCallback(static function (TwoFactor $row) use (&$new): void {
-            \is_int($new) ? $row->setLastUsedStep($new) : $row->setSealedRecoveryCodes($new);
+            $row->setLastUsedStep($new['lastUsedStep'] ?? $row->getLastUsedStep());
+            $row->setSealedRecoveryCodes($new['sealedRecoveryCodes'] ?? $row->getSealedRecoveryCodes());
         });
 
         return new TwoFactorService($em, new SecretSealer('test-kernel-secret'));

@@ -73,32 +73,40 @@ class TwoFactorService
 
     /**
      * Start (or restart) a pending enrolment for the user: any earlier pending
-     * one is replaced. A confirmed enrolment is left alone; disable it first.
+     * one is replaced. A confirmed enrolment is left alone, also when it was
+     * confirmed at this moment; disable it first.
      *
      * @return array{secret: string, recovery_codes: list<string>}
      */
     public function begin(int|string $userId): array
     {
-        foreach ($this->em->getRepository(TwoFactor::class)->findBy(['userId' => $userId, 'isEnabled' => false]) as $pending) {
-            $this->em->remove($pending);
-        }
-
         $secret = $this->generateSecret();
         $codes = $this->generateRecoveryCodes();
 
         $twoFactor = (new TwoFactor())->setUserId($userId)->setMethod('totp');
         $this->storeSecret($twoFactor, $secret);
         $this->storeRecoveryCodes($twoFactor, $codes);
-        $this->em->persist($twoFactor);
-        $this->em->flush();
+        $this->em->getConnection()->transactional(function () use ($userId, $twoFactor): void {
+            $this->lockRows($userId);
+            foreach ($this->freshRows('userId', $userId) as $row) {
+                if (!$row->isConfirmed()) {
+                    $this->em->detach($row);
+                    $this->deleteAsRead($row);
+                }
+            }
+            $this->em->persist($twoFactor);
+            $this->em->flush();
+        });
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
     }
 
-    public function confirm(TwoFactor $twoFactor): void
+    /** Enable a pending enrolment; false when it is gone or no longer pending. */
+    public function confirm(TwoFactor $twoFactor): bool
     {
-        $twoFactor->setIsEnabled(true)->setVerifiedAt(new \DateTimeImmutable());
-        $this->em->flush();
+        return $this->useLocked($twoFactor, static fn (TwoFactor $current): ?array => $current->isConfirmed()
+            ? null
+            : ['isEnabled' => true, 'verifiedAt' => new \DateTimeImmutable()]);
     }
 
     /** Remove every enrolment the user has (confirmed or pending); the number removed. */
@@ -206,16 +214,16 @@ class TwoFactorService
     }
 
     /**
-     * Store what `$use` returns in `$field` of the enrolment as it is now,
-     * under the lock; false when that is null or the enrolment is gone. So of
+     * Store the fields `$use` returns for the enrolment as it is now, under
+     * the lock; false when that is null or the enrolment is gone. So of
      * two requests with the same code one succeeds, and two with different
      * codes both do. Nothing is flushed, so other pending changes stay pending.
      *
-     * @param callable(TwoFactor): (int|string|null) $use
+     * @param callable(TwoFactor): (array<string, mixed>|null) $use
      */
-    private function useLocked(TwoFactor $twoFactor, string $field, callable $use): bool
+    private function useLocked(TwoFactor $twoFactor, callable $use): bool
     {
-        return $this->em->getConnection()->transactional(function () use ($twoFactor, $field, $use): bool {
+        return $this->em->getConnection()->transactional(function () use ($twoFactor, $use): bool {
             $this->lockRows($twoFactor->getUserId());
             $current = $this->freshRows('id', $twoFactor->getId())[0] ?? null;
             $new = null !== $current ? $use($current) : null;
@@ -223,16 +231,14 @@ class TwoFactorService
                 return false;
             }
 
-            $this->em->createQueryBuilder()
+            $update = $this->em->createQueryBuilder()
                 ->update(TwoFactor::class, 't')
-                ->set('t.'.$field, ':new')
-                ->set('t.updatedAt', ':now')
                 ->where('t.id = :id')
-                ->setParameter('new', $new)
-                ->setParameter('now', new \DateTimeImmutable(), Types::DATETIME_IMMUTABLE)
-                ->setParameter('id', $current->getId())
-                ->getQuery()
-                ->execute();
+                ->setParameter('id', $current->getId());
+            foreach ($new + ['updatedAt' => new \DateTimeImmutable()] as $field => $value) {
+                $update->set('t.'.$field, ':'.$field)->setParameter($field, $value);
+            }
+            $update->getQuery()->execute();
             $this->em->refresh($current);
 
             return true;
@@ -288,7 +294,7 @@ class TwoFactorService
             return false;
         }
 
-        return $this->useLocked($twoFactor, 'lastUsedStep', function (TwoFactor $current) use ($code): ?int {
+        return $this->useLocked($twoFactor, function (TwoFactor $current) use ($code): ?array {
             $secret = $this->secretOf($current);
             if (null === $secret) {
                 return null;
@@ -297,7 +303,7 @@ class TwoFactorService
             // 0, not null: with null the library returns true instead of the step.
             $step = $this->google2fa->verifyKeyNewer($secret, $code, $current->getLastUsedStep() ?? 0, self::WINDOW);
 
-            return \is_int($step) ? $step : null;
+            return \is_int($step) ? ['lastUsedStep' => $step] : null;
         });
     }
 
@@ -309,13 +315,13 @@ class TwoFactorService
             return false;
         }
 
-        return $this->useLocked($twoFactor, 'sealedRecoveryCodes', function (TwoFactor $current) use ($code): ?string {
+        return $this->useLocked($twoFactor, function (TwoFactor $current) use ($code): ?array {
             $codes = $this->recoveryCodesOf($current);
             foreach ($codes as $index => $candidate) {
                 if (hash_equals(strtoupper($candidate), $code)) {
                     unset($codes[$index]);
 
-                    return $this->sealRecoveryCodes(array_values($codes));
+                    return ['sealedRecoveryCodes' => $this->sealRecoveryCodes(array_values($codes))];
                 }
             }
 

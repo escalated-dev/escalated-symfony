@@ -137,13 +137,26 @@ class StringUserKeyTest extends TestCase
         $repository->expects($this->once())->method('findOneBy')
             ->with(['userId' => self::UUID, 'isEnabled' => true])
             ->willReturn(null);
-        $repository->method('findBy')->willReturn([]);
         $persisted = [];
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->with(TwoFactor::class)->willReturn($repository);
         $em->method('persist')->willReturnCallback(static function (object $entity) use (&$persisted): void {
             $persisted[] = $entity;
         });
+        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $connection->method('transactional')->willReturnCallback(static fn (callable $func): mixed => $func($connection));
+        $em->method('getConnection')->willReturn($connection);
+        $query = $this->createMock(\Doctrine\ORM\Query::class);
+        $query->method('setHint')->willReturnSelf();
+        $query->method('setLockMode')->willReturnSelf();
+        $query->method('getResult')->willReturn([]);
+        $builder = $this->createMock(\Doctrine\ORM\QueryBuilder::class);
+        foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {
+            $builder->method($method)->willReturnSelf();
+        }
+        $builder->expects($this->exactly(2))->method('setParameter')->with($this->anything(), self::UUID)->willReturnSelf();
+        $builder->method('getQuery')->willReturn($query);
+        $em->method('createQueryBuilder')->willReturn($builder);
         $service = new TwoFactorService($em, new \Escalated\Symfony\Security\SecretSealer('test-secret'));
 
         $service->begin(self::UUID);

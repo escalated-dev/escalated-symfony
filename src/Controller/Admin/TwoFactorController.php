@@ -103,7 +103,10 @@ class TwoFactorController extends AbstractController
             return $this->invalid('Invalid verification code.');
         }
 
-        $this->twoFactor->confirm($pending);
+        // Another request may have removed or replaced the setup meanwhile.
+        if (!$this->twoFactor->confirm($pending)) {
+            return $this->invalid('No pending two-factor setup found.');
+        }
 
         // The code just entered proves the second factor for this session.
         TwoFactorSession::markPassed($request->getSession(), $userKey);

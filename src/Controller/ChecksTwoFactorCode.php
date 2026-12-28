@@ -8,12 +8,11 @@ use Escalated\Symfony\Entity\TwoFactor;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\RateLimiter\RateLimit;
 
 /**
  * The check of a submitted `code` or `recovery_code`, shared by the challenge
- * and by turning two-factor off. The controller has the `limiter`, `twoFactor`
- * and `logger` properties.
+ * and by turning two-factor off. The controller has the `twoFactor` and
+ * `logger` properties.
  */
 trait ChecksTwoFactorCode
 {
@@ -23,25 +22,10 @@ trait ChecksTwoFactorCode
      */
     private function tooManyTwoFactorAttempts(int|string $userKey): ?Response
     {
-        $limiter = $this->limiter->create('user-'.$userKey);
-        // Null when the attempt was not stored; checked under the same lock.
-        $count = static function () use ($limiter): ?RateLimit {
-            $limit = $limiter->consume();
-
-            return $limit->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens() ? null : $limit;
-        };
-        $limit = $this->twoFactor->countAttempt($userKey, $count);
-        if (null === $limit) {
-            // A pool in the same database cannot create its table inside the
-            // transaction: let it do so with another key, then count again.
-            $this->limiter->create('storage')->consume();
-            $limit = $this->twoFactor->countAttempt($userKey, $count);
-        }
-        if (null === $limit || $limit->isAccepted()) {
+        $retryAfter = $this->twoFactor->countAttempt($userKey);
+        if (null === $retryAfter) {
             return null;
         }
-
-        $retryAfter = max(1, $limit->getRetryAfter()->getTimestamp() - time());
 
         return new JsonResponse(
             ['message' => 'Too many two-factor attempts. Try again in a minute.'],

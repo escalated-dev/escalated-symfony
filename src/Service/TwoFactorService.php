@@ -29,6 +29,10 @@ class TwoFactorService
     /** The runtime setting that wins over `escalated.two_factor.required` once saved. */
     public const REQUIRED_SETTING = 'two_factor_required';
 
+    /** Attempts to enter a code per window, over the challenge and turning it off. */
+    private const ATTEMPTS = 5;
+    private const ATTEMPT_WINDOW = 60;
+
     private const SECRET_CONTEXT = 'escalated-two-factor-secret';
     private const RECOVERY_CONTEXT = 'escalated-two-factor-recovery-codes';
 
@@ -117,12 +121,22 @@ class TwoFactorService
         return ['secret' => $secret, 'recovery_codes' => $codes];
     }
 
-    /** Enable a pending enrolment; false when it is gone or no longer pending. */
+    /**
+     * Enable a pending enrolment; false when it is gone or no longer pending,
+     * or when another one of the user is confirmed. Two setups at the same
+     * moment can both be pending, so all of the user's rows are held.
+     */
     public function confirm(TwoFactor $twoFactor): bool
     {
-        return $this->useLocked($twoFactor, static fn (TwoFactor $current): ?array => $current->isConfirmed()
-            ? null
-            : ['isEnabled' => true, 'verifiedAt' => new \DateTimeImmutable()]);
+        $userId = $twoFactor->getUserId();
+        $ids = $this->idsOf($userId);
+
+        return $this->em->getConnection()->transactional(function () use ($twoFactor, $userId, $ids): bool {
+            array_map($this->locked(...), $ids);
+
+            return null === $this->confirmedFor($userId)
+                && $this->useLocked($twoFactor, static fn (): array => ['isEnabled' => true, 'verifiedAt' => new \DateTimeImmutable()]);
+        });
     }
 
     /** Remove every enrolment the user has (confirmed or pending); the number removed. */
@@ -178,29 +192,52 @@ class TwoFactorService
     }
 
     /**
-     * Run `$count`, which counts an attempt, while holding the user's rows:
-     * simultaneous requests are counted one after another, in every process.
-     * Its own transaction, so a removal that fails later keeps the count. A
-     * user without rows is not held, and has no code to guess either.
-     *
-     * @template T
-     *
-     * @param callable(): T $count
-     *
-     * @return T
+     * Count an attempt to enter a code: null, or the seconds to wait when
+     * there are none left. Each step is one conditional write, so simultaneous
+     * requests cannot share an attempt. Without a confirmed enrolment there is
+     * no code to guess, and nothing is counted.
      */
-    public function countAttempt(int|string $userId, callable $count): mixed
+    public function countAttempt(int|string $userId): ?int
     {
-        $ids = $this->idsOf($userId);
-        if ([] === $ids) {
-            return $count();
+        $id = $this->confirmedFor($userId)?->getId();
+        if (null === $id) {
+            return null;
         }
 
-        return $this->em->getConnection()->transactional(function () use ($ids, $count): mixed {
-            array_map($this->locked(...), $ids);
+        $now = time();
+        $this->em->createQueryBuilder()
+            ->update(TwoFactor::class, 't')
+            ->set('t.attempts', '0')
+            ->set('t.attemptsResetAt', ':resetAt')
+            ->where('t.id = :id')
+            ->andWhere('t.attemptsResetAt <= :now')
+            ->setParameter('resetAt', $now + self::ATTEMPT_WINDOW)
+            ->setParameter('id', $id)
+            ->setParameter('now', $now)
+            ->getQuery()
+            ->execute();
+        $counted = $this->em->createQueryBuilder()
+            ->update(TwoFactor::class, 't')
+            ->set('t.attempts', 't.attempts + 1')
+            ->where('t.id = :id')
+            ->andWhere('t.attempts < :limit')
+            ->setParameter('id', $id)
+            ->setParameter('limit', self::ATTEMPTS)
+            ->getQuery()
+            ->execute();
+        if (1 === $counted) {
+            return null;
+        }
 
-            return $count();
-        });
+        $resetAt = $this->em->createQueryBuilder()
+            ->select('t.attemptsResetAt')
+            ->from(TwoFactor::class, 't')
+            ->where('t.id = :id')
+            ->setParameter('id', $id)
+            ->getQuery()
+            ->getSingleColumnResult();
+
+        return max(1, (int) ($resetAt[0] ?? 0) - $now);
     }
 
     /**

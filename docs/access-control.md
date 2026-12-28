@@ -130,8 +130,8 @@ With the switch on:
   (`last_used_step`); that step and earlier ones are refused afterwards.
   Recovery codes work once.
 - **Throttled.** The challenge and `disable` share a limit of 5 attempts per
-  minute per user (`symfony/rate-limiter`, counters in the
-  `guest_rate_limit.cache_pool` pool); the sixth answers 429 with `Retry-After`.
+  minute per user, counted on the enrolment; the sixth answers 429 with
+  `Retry-After`.
 - **Every sign-in is challenged.** The host firewall's `LoginSuccessEvent` and
   `LogoutEvent` clear the mark (`EventSubscriber\TwoFactorSubscriber`), so a
   new login, including one through SSO, is challenged again. Escalated does
@@ -159,7 +159,8 @@ the user's enrolment so they can set it up again.
 1. Run the migrations (`Version20261031000001` adds
    `escalated_two_factors.last_used_step` and stores recovery codes encrypted;
    it removes enrolment rows written by the old, unrouted `TwoFactorService`,
-   which could never verify a real authenticator code).
+   which could never verify a real authenticator code; `Version20261228000001`
+   adds `attempts` and `attempts_reset_at` for the limit).
 2. Set `escalated.access.two_factor: true` or `ESCALATED_TWO_FACTOR=true`, and
    clear the cache.
 3. Only after telling staff, require it if you want to.

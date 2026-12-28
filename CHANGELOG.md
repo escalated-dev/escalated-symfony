@@ -17,10 +17,11 @@
 
 - Turning two-factor off needs an authenticator or recovery code. The attempts count towards the same limit as the challenge, 5 per minute per user, also for simultaneous requests. An unfinished setup is still removed without a code.
 - An authenticator or recovery code can be used only once, also by two sign-ins at the same moment.
-- Confirming a two-factor setup that was removed or replaced at the same moment no longer reports that two-factor is on. A new setup no longer deletes one that was just confirmed.
+- Confirming a two-factor setup that was removed or replaced at the same moment no longer reports that two-factor is on. Of two setups started at the same moment only one can be confirmed. A new setup no longer deletes one that was just confirmed.
 
 ### Upgrading
 
+- Run the Doctrine migrations before deploying: `Version20261228000001` adds two columns to `escalated_two_factors`, which now holds the attempts to enter a two-factor code. They no longer use `guest_rate_limit.cache_pool`.
 - Update the published `@escalated-dev/escalated` UI assets together with this version. Older ones do not send the code that turning two-factor off now needs.
 
 ## [0.3.16] - 2026-12-19

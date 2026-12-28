@@ -22,6 +22,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
+use Symfony\Component\Cache\Adapter\NullAdapter;
+use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
@@ -787,22 +789,69 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNull($this->enrolment($this->agent));
     }
 
-    /** Such a pool creates its table on its first use. */
-    public function testAttemptsAreLimitedWithAPoolInTheSameDatabase(): void
+    /** The limit holds, and waits for nothing, whatever the cache does. */
+    public function testAttemptsAreCountedWithoutTheCachePool(): void
     {
-        $this->boot(['access' => ['two_factor' => true], 'guest_rate_limit' => ['cache_pool' => 'test.database_pool']], [
-            'framework' => ['cache' => ['pools' => ['test.database_pool' => ['adapter' => 'cache.adapter.doctrine_dbal', 'provider' => 'database_connection']]]],
+        $this->boot(['access' => ['two_factor' => true], 'guest_rate_limit' => ['cache_pool' => 'test.dropping_pool']], [
+            'framework' => ['cache' => ['pools' => ['test.dropping_pool' => ['adapter' => 'cache.adapter.filesystem']]]],
         ]);
-        static::entityManager()->getConnection()->executeStatement('DROP TABLE IF EXISTS cache_items');
+        $pool = new class extends NullAdapter {
+            public int $used = 0;
+
+            public function getItem(mixed $key): CacheItem
+            {
+                ++$this->used;
+
+                return parent::getItem($key);
+            }
+
+            public function reset(): void
+            {
+            }
+        };
+        static::getContainer()->set('test.dropping_pool', $pool);
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
 
         for ($i = 0; $i < 5; ++$i) {
             $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
-            self::assertLessThan(429, $this->client->getResponse()->getStatusCode());
+            self::assertResponseRedirects(self::CHALLENGE);
         }
         $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
         self::assertResponseStatusCodeSame(429);
+        self::assertSame(0, $pool->used);
+
+        $retryAfter = (int) $this->client->getResponse()->headers->get('Retry-After');
+        self::assertGreaterThan(0, $retryAfter);
+        self::assertLessThanOrEqual(60, $retryAfter);
+
+        // The next window.
+        static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET attempts_reset_at = ?', [time()]);
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseRedirects(self::DASHBOARD);
+    }
+
+    /** Two setups at the same moment can both be pending; one is confirmed. */
+    public function testOnlyOneOfTwoPendingSetupsIsConfirmed(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        $first = $this->service()->pendingFor($userId);
+        self::assertNotNull($first);
+        $second = (new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x');
+        static::entityManager()->persist($second);
+        static::entityManager()->flush();
+        $this->asAnotherRequest(static function (TwoFactorService $service, TwoFactor $other) use ($second): void {
+            self::assertSame($second->getId(), $other->getId());
+            self::assertTrue($service->confirm($other));
+        });
+
+        self::assertFalse($this->service()->confirm($first));
+        self::assertFalse($first->isConfirmed());
+        static::entityManager()->clear();
+        self::assertSame($second->getId(), $this->service()->confirmedFor($userId)?->getId());
+        self::assertSame($first->getId(), $this->service()->pendingFor($userId)?->getId());
     }
 
     public function testAPendingSetupIsRemovedWithoutACode(): void

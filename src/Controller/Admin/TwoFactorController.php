@@ -18,12 +18,10 @@ use Escalated\Symfony\Service\TwoFactorService;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
-use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Core\User\UserInterface;
 
@@ -44,8 +42,6 @@ class TwoFactorController extends AbstractController
         private readonly UiRendererInterface $renderer,
         private readonly TwoFactorService $twoFactor,
         private readonly UserKeyResolver $userKeys,
-        #[Autowire(service: 'escalated.two_factor.limiter')]
-        private readonly RateLimiterFactory $limiter,
         ?LoggerInterface $logger = null,
     ) {
         $this->logger = $logger ?? new NullLogger();

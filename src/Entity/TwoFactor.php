@@ -49,6 +49,14 @@ class TwoFactor
     #[ORM\Column(type: Types::BIGINT, nullable: true)]
     private int|string|null $lastUsedStep = null;
 
+    /** Attempts since the window began; TwoFactorService::countAttempt() writes both. */
+    #[ORM\Column(type: Types::INTEGER, options: ['default' => 0])]
+    private int $attempts = 0;
+
+    /** Unix time at which the window of `attempts` ends. */
+    #[ORM\Column(type: Types::BIGINT, options: ['default' => 0])]
+    private int|string $attemptsResetAt = 0;
+
     #[ORM\Column(type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeImmutable $createdAt;
 

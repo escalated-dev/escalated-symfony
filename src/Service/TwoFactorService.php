@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Service;
 
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Query;
 use Escalated\Symfony\Doctrine\UserIdType;
@@ -117,9 +118,9 @@ class TwoFactorService
      * first handed to `$check`; when that returns errors nothing is removed.
      *
      * One transaction, so a code is not used up when the removal fails. The
-     * rows are read again under a lock, and an unfinished setup is deleted
-     * only while it is unfinished: when it was confirmed meanwhile, the next
-     * round asks for the code.
+     * rows are read again under a lock, and each is deleted only as it was
+     * read: when a setup was confirmed meanwhile, the next round asks for the
+     * code. Nothing is flushed, so other pending changes stay pending.
      *
      * @param callable(TwoFactor): (array<string, string>|null) $check
      *
@@ -127,7 +128,7 @@ class TwoFactorService
      */
     public function removeChecked(int|string $userId, callable $check): ?array
     {
-        return $this->em->wrapInTransaction(function () use ($userId, $check): ?array {
+        return $this->em->getConnection()->transactional(function () use ($userId, $check): ?array {
             $this->lockRows($userId);
             do {
                 $rows = $this->freshRows('userId', $userId);
@@ -137,15 +138,12 @@ class TwoFactorService
                     return $errors;
                 }
 
+                // Before the deletes: after a rollback they are read anew.
+                array_walk($rows, fn (TwoFactor $row) => $this->em->detach($row));
                 $changed = false;
                 foreach ($rows as $row) {
-                    if ($row->isConfirmed()) {
-                        $this->em->remove($row);
-                    } else {
-                        $changed = !$this->deletePending($row) || $changed;
-                    }
+                    $changed = !$this->deleteAsRead($row) || $changed;
                 }
-                $this->em->flush();
             } while ($changed);
 
             return null;
@@ -155,7 +153,8 @@ class TwoFactorService
     /**
      * Run `$count`, which counts an attempt, while holding the user's rows:
      * simultaneous requests are counted one after another, in every process.
-     * Its own transaction, so a removal that fails later keeps the count.
+     * Its own transaction, so a removal that fails later keeps the count. A
+     * user without rows is not held, and has no code to guess either.
      *
      * @template T
      *
@@ -208,34 +207,49 @@ class TwoFactorService
     }
 
     /**
-     * Run `$use` on the enrolment as it is now, under the lock; false when it
-     * is gone. So of two requests with the same code one succeeds, and two
-     * with different codes both do.
+     * Store what `$use` returns in `$field` of the enrolment as it is now,
+     * under the lock; false when that is null or the enrolment is gone. So of
+     * two requests with the same code one succeeds, and two with different
+     * codes both do. Nothing is flushed, so other pending changes stay pending.
      *
-     * @param callable(TwoFactor): bool $use
+     * @param callable(TwoFactor): (int|string|null) $use
      */
-    private function useLocked(TwoFactor $twoFactor, callable $use): bool
+    private function useLocked(TwoFactor $twoFactor, string $field, callable $use): bool
     {
-        return $this->em->wrapInTransaction(function () use ($twoFactor, $use): bool {
+        return $this->em->getConnection()->transactional(function () use ($twoFactor, $field, $use): bool {
             $this->lockRows($twoFactor->getUserId());
             $current = $this->freshRows('id', $twoFactor->getId())[0] ?? null;
+            $new = null !== $current ? $use($current) : null;
+            if (null === $new) {
+                return false;
+            }
 
-            return null !== $current && $use($current);
+            $this->em->createQueryBuilder()
+                ->update(TwoFactor::class, 't')
+                ->set('t.'.$field, ':new')
+                ->set('t.updatedAt', ':now')
+                ->where('t.id = :id')
+                ->setParameter('new', $new)
+                ->setParameter('now', new \DateTimeImmutable(), Types::DATETIME_IMMUTABLE)
+                ->setParameter('id', $current->getId())
+                ->getQuery()
+                ->execute();
+            $this->em->refresh($current);
+
+            return true;
         });
     }
 
-    private function deletePending(TwoFactor $pending): bool
+    private function deleteAsRead(TwoFactor $row): bool
     {
-        $deleted = $this->em->createQueryBuilder()
+        return 1 === $this->em->createQueryBuilder()
             ->delete(TwoFactor::class, 't')
             ->where('t.id = :id')
-            ->andWhere('t.isEnabled = false')
-            ->setParameter('id', $pending->getId())
+            ->andWhere('t.isEnabled = :enabled')
+            ->setParameter('id', $row->getId())
+            ->setParameter('enabled', $row->isConfirmed(), Types::BOOLEAN)
             ->getQuery()
             ->execute();
-        $this->em->detach($pending);
-
-        return 1 === $deleted;
     }
 
     public function confirmedFor(int|string|null $userId): ?TwoFactor
@@ -275,21 +289,16 @@ class TwoFactorService
             return false;
         }
 
-        return $this->useLocked($twoFactor, function (TwoFactor $current) use ($code): bool {
+        return $this->useLocked($twoFactor, 'lastUsedStep', function (TwoFactor $current) use ($code): ?int {
             $secret = $this->secretOf($current);
             if (null === $secret) {
-                return false;
+                return null;
             }
 
             // 0, not null: with null the library returns true instead of the step.
             $step = $this->google2fa->verifyKeyNewer($secret, $code, $current->getLastUsedStep() ?? 0, self::WINDOW);
-            if (!\is_int($step)) {
-                return false;
-            }
 
-            $current->setLastUsedStep($step);
-
-            return true;
+            return \is_int($step) ? $step : null;
         });
     }
 
@@ -301,18 +310,17 @@ class TwoFactorService
             return false;
         }
 
-        return $this->useLocked($twoFactor, function (TwoFactor $current) use ($code): bool {
+        return $this->useLocked($twoFactor, 'sealedRecoveryCodes', function (TwoFactor $current) use ($code): ?string {
             $codes = $this->recoveryCodesOf($current);
             foreach ($codes as $index => $candidate) {
                 if (hash_equals(strtoupper($candidate), $code)) {
                     unset($codes[$index]);
-                    $this->storeRecoveryCodes($current, array_values($codes));
 
-                    return true;
+                    return $this->sealRecoveryCodes(array_values($codes));
                 }
             }
 
-            return false;
+            return null;
         });
     }
 
@@ -364,7 +372,15 @@ class TwoFactorService
      */
     private function storeRecoveryCodes(TwoFactor $twoFactor, array $codes): void
     {
-        $twoFactor->setSealedRecoveryCodes($this->sealer->seal(json_encode($codes, \JSON_THROW_ON_ERROR), self::RECOVERY_CONTEXT));
+        $twoFactor->setSealedRecoveryCodes($this->sealRecoveryCodes($codes));
+    }
+
+    /**
+     * @param list<string> $codes
+     */
+    private function sealRecoveryCodes(array $codes): string
+    {
+        return $this->sealer->seal(json_encode($codes, \JSON_THROW_ON_ERROR), self::RECOVERY_CONTEXT);
     }
 
     private static function normalizeCode(string $code): string

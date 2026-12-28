@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Tests\Kernel\Access;
 
 use Doctrine\ORM\Event\PostLoadEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
+use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\PermissionSeeder;
 use Escalated\Symfony\Security\TwoFactorSession;
@@ -447,16 +448,54 @@ final class TwoFactorTest extends EscalatedWebTestCase
     {
         $this->bootEnrolledAndPassed();
         $before = $this->storedRecoveryCodes();
-        static::entityManager()->getEventManager()->addEventListener('postRemove', new class {
-            public function postRemove(): void
-            {
-                throw new \RuntimeException('stopped');
-            }
-        });
+        // A row that refers to the enrolment stops the delete.
+        $connection = static::entityManager()->getConnection();
+        if (false !== stripos($connection->getDatabasePlatform()::class, 'sqlite')) {
+            $connection->executeStatement('PRAGMA foreign_keys = ON');
+        }
+        $connection->executeStatement('CREATE TABLE test_holds (two_factor_id INTEGER NOT NULL, FOREIGN KEY (two_factor_id) REFERENCES escalated_two_factors (id))');
+        $connection->executeStatement('INSERT INTO test_holds SELECT id FROM escalated_two_factors');
 
         $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => $this->codes[1]]);
         self::assertResponseStatusCodeSame(500);
         self::assertSame($before, $this->storedRecoveryCodes());
+        self::assertTrue(static::entityManager()->isOpen());
+        $twoFactor = $this->enrolment($this->agent);
+        self::assertNotNull($twoFactor);
+        self::assertSame($before, $twoFactor->getSealedRecoveryCodes(), 'the entity is in step too');
+        $connection->executeStatement('DROP TABLE test_holds');
+    }
+
+    /** The host may have changes of its own waiting for its next flush. */
+    public function testCheckingACodeDoesNotSaveOtherPendingChanges(): void
+    {
+        $this->boot();
+        $secret = $this->enrol($this->agent);
+        $em = static::entityManager();
+        $userId = (int) $this->agent->getId();
+        $tag = (new Tag())->setName('before')->setSlug('before');
+        $em->persist($tag);
+        $em->flush();
+        $tag->setName('after');
+        $saved = static fn (): mixed => $em->getConnection()->fetchOne('SELECT name FROM escalated_tags');
+        $twoFactor = $this->enrolment($this->agent);
+        self::assertNotNull($twoFactor);
+
+        self::assertFalse($this->service()->useRecoveryCode($twoFactor, 'wrong'));
+        self::assertFalse($this->service()->verifyAndConsume($twoFactor, $this->wrongCode($secret)));
+        self::assertSame(['code' => 'no'], $this->service()->removeChecked($userId, static fn (): array => ['code' => 'no']));
+        self::assertSame('before', $saved(), 'refused');
+
+        self::assertTrue($this->service()->useRecoveryCode($twoFactor, $this->codes[0]));
+        self::assertTrue($this->service()->verifyAndConsume($twoFactor, $this->code($secret)));
+        self::assertSame(\array_slice($this->codes, 1), $this->service()->recoveryCodesOf($twoFactor));
+        self::assertNotNull($twoFactor->getLastUsedStep());
+        self::assertNull($this->service()->removeChecked($userId, static fn (): ?array => null));
+        self::assertSame('before', $saved(), 'accepted');
+
+        $em->flush();
+        self::assertSame('after', $saved(), 'still pending until the host flushes');
+        self::assertNull($this->enrolment($this->agent));
     }
 
     /** Another request used the code, or removed the enrolment, after this one read it. */

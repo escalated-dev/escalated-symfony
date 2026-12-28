@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Service;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Query;
 use Doctrine\ORM\QueryBuilder;
@@ -123,13 +124,24 @@ final class TwoFactorServiceTest extends TestCase
         $query->method('setLockMode')->willReturnSelf();
         $query->method('getResult')->willReturnCallback(fn (): array => [$this->stored]);
         $builder = $this->createMock(QueryBuilder::class);
-        foreach (['select', 'from', 'update', 'set', 'where', 'setParameter', 'orderBy'] as $method) {
+        foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {
             $builder->method($method)->willReturnSelf();
         }
+        $new = null;
+        $builder->method('setParameter')->willReturnCallback(static function (string $key, mixed $value) use (&$new, $builder): QueryBuilder {
+            $new = 'new' === $key ? $value : $new;
+
+            return $builder;
+        });
         $builder->method('getQuery')->willReturn($query);
+        $connection = $this->createMock(Connection::class);
+        $connection->method('transactional')->willReturnCallback(static fn (callable $func): mixed => $func($connection));
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('createQueryBuilder')->willReturn($builder);
-        $em->method('wrapInTransaction')->willReturnCallback(static fn (callable $func): mixed => $func($em));
+        $em->method('getConnection')->willReturn($connection);
+        $em->method('refresh')->willReturnCallback(static function (TwoFactor $row) use (&$new): void {
+            \is_int($new) ? $row->setLastUsedStep($new) : $row->setSealedRecoveryCodes($new);
+        });
 
         return new TwoFactorService($em, new SecretSealer('test-kernel-secret'));
     }

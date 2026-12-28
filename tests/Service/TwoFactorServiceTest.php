@@ -122,6 +122,7 @@ final class TwoFactorServiceTest extends TestCase
         $query = $this->createMock(Query::class);
         $query->method('setHint')->willReturnSelf();
         $query->method('setLockMode')->willReturnSelf();
+        $query->method('execute')->willReturn(1);
         $query->method('getResult')->willReturnCallback(fn (): array => [$this->stored]);
         $builder = $this->createMock(QueryBuilder::class);
         foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {

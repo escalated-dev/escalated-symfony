@@ -23,7 +23,13 @@ trait ChecksTwoFactorCode
      */
     private function tooManyTwoFactorAttempts(int|string $userKey): ?Response
     {
-        $limit = $this->twoFactor->countAttempt($userKey, fn (): RateLimit => $this->limiter->create('user-'.$userKey)->consume());
+        $limiter = $this->limiter->create('user-'.$userKey);
+        $limit = $this->twoFactor->countAttempt($userKey, static fn (): RateLimit => $limiter->consume());
+        // A pool in the same database cannot create its table inside the
+        // transaction. When the attempt was not stored, count it on its own.
+        if ($limit->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens()) {
+            $limit = $limiter->consume();
+        }
         if ($limit->isAccepted()) {
             return null;
         }

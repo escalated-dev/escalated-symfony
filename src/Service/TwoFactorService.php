@@ -74,7 +74,9 @@ class TwoFactorService
     /**
      * Start (or restart) a pending enrolment for the user: any earlier pending
      * one is replaced. A confirmed enrolment is left alone, also when it was
-     * confirmed at this moment; disable it first.
+     * confirmed at this moment; disable it first. Of two setups at the same
+     * moment the newest stays. Nothing is locked: on MySQL, first setups that
+     * lock before they insert stop each other.
      *
      * @return array{secret: string, recovery_codes: list<string>}
      */
@@ -86,17 +88,15 @@ class TwoFactorService
         $twoFactor = (new TwoFactor())->setUserId($userId)->setMethod('totp');
         $this->storeSecret($twoFactor, $secret);
         $this->storeRecoveryCodes($twoFactor, $codes);
-        $this->em->getConnection()->transactional(function () use ($userId, $twoFactor): void {
-            $this->lockRows($userId);
-            foreach ($this->freshRows('userId', $userId) as $row) {
-                if (!$row->isConfirmed()) {
-                    $this->em->detach($row);
-                    $this->deleteAsRead($row);
-                }
+        $this->em->persist($twoFactor);
+        $this->em->flush();
+
+        foreach ($this->em->getRepository(TwoFactor::class)->findBy(['userId' => $userId, 'isEnabled' => false]) as $pending) {
+            if ($pending->getId() < $twoFactor->getId()) {
+                $this->em->detach($pending);
+                $this->deleteAsRead($pending);
             }
-            $this->em->persist($twoFactor);
-            $this->em->flush();
-        });
+        }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
     }
@@ -136,9 +136,13 @@ class TwoFactorService
      */
     public function removeChecked(int|string $userId, callable $check): ?array
     {
-        return $this->em->getConnection()->transactional(function () use ($userId, $check): ?array {
-            $this->lockRows($userId);
-            $rows = $this->freshRows('userId', $userId);
+        $ids = $this->idsOf($userId);
+        if ([] === $ids) {
+            return null;
+        }
+
+        return $this->em->getConnection()->transactional(function () use ($ids, $check): ?array {
+            $rows = array_values(array_filter(array_map($this->locked(...), $ids)));
             $confirmed = array_values(array_filter($rows, static fn (TwoFactor $row): bool => $row->isConfirmed()));
             $errors = [] !== $confirmed ? $check($confirmed[0]) : null;
             if (null !== $errors) {
@@ -171,46 +175,62 @@ class TwoFactorService
      */
     public function countAttempt(int|string $userId, callable $count): mixed
     {
-        return $this->em->getConnection()->transactional(function () use ($userId, $count): mixed {
-            $this->lockRows($userId);
+        $ids = $this->idsOf($userId);
+        if ([] === $ids) {
+            return $count();
+        }
+
+        return $this->em->getConnection()->transactional(function () use ($ids, $count): mixed {
+            array_map($this->locked(...), $ids);
 
             return $count();
         });
     }
 
     /**
-     * Hold the user's rows until the transaction ends. A write that changes
-     * nothing: SQLite has no row locks, and a transaction that reads before
-     * it writes there fails instead of waiting for its turn.
+     * The IDs of the user's rows, by a plain read. It comes before the
+     * transaction: on SQLite one that reads before it writes fails instead of
+     * waiting for its turn, and on MySQL it would fix an older snapshot.
+     *
+     * @return list<int>
      */
-    private function lockRows(int|string $userId): void
+    private function idsOf(int|string $userId): array
+    {
+        return array_map('intval', $this->em->createQueryBuilder()
+            ->select('t.id')
+            ->from(TwoFactor::class, 't')
+            ->where('t.userId = :userId')
+            ->setParameter('userId', $userId, UserIdType::NAME)
+            ->orderBy('t.id', 'ASC')
+            ->getQuery()
+            ->getSingleColumnResult());
+    }
+
+    /**
+     * The row as it is now, held until the transaction ends, whatever this
+     * request has loaded before; null when it is gone. SQLite has no row
+     * locks, so a write that changes nothing comes first. By ID: on MySQL a
+     * search by user also locks the gap, which stops first setups of others.
+     */
+    private function locked(?int $id): ?TwoFactor
     {
         $this->em->createQueryBuilder()
             ->update(TwoFactor::class, 't')
             ->set('t.userId', 't.userId')
-            ->where('t.userId = :userId')
-            ->setParameter('userId', $userId, UserIdType::NAME)
+            ->where('t.id = :id')
+            ->setParameter('id', $id)
             ->getQuery()
             ->execute();
-    }
 
-    /**
-     * The rows as they are now, whatever this request has loaded before.
-     *
-     * @return list<TwoFactor>
-     */
-    private function freshRows(string $field, int|string|null $value): array
-    {
         return $this->em->createQueryBuilder()
             ->select('t')
             ->from(TwoFactor::class, 't')
-            ->where('t.'.$field.' = :value')
-            ->setParameter('value', $value, 'userId' === $field ? UserIdType::NAME : null)
-            ->orderBy('t.id', 'ASC')
+            ->where('t.id = :id')
+            ->setParameter('id', $id)
             ->getQuery()
             ->setHint(Query::HINT_REFRESH, true)
             ->setLockMode(LockMode::PESSIMISTIC_WRITE)
-            ->getResult();
+            ->getResult()[0] ?? null;
     }
 
     /**
@@ -224,8 +244,7 @@ class TwoFactorService
     private function useLocked(TwoFactor $twoFactor, callable $use): bool
     {
         return $this->em->getConnection()->transactional(function () use ($twoFactor, $use): bool {
-            $this->lockRows($twoFactor->getUserId());
-            $current = $this->freshRows('id', $twoFactor->getId())[0] ?? null;
+            $current = $this->locked($twoFactor->getId());
             $new = null !== $current ? $use($current) : null;
             if (null === $new) {
                 return false;
@@ -238,7 +257,11 @@ class TwoFactorService
             foreach ($new + ['updatedAt' => new \DateTimeImmutable()] as $field => $value) {
                 $update->set('t.'.$field, ':'.$field)->setParameter($field, $value);
             }
-            $update->getQuery()->execute();
+            if (1 !== $update->getQuery()->execute()) {
+                $this->em->detach($current);
+
+                return false;
+            }
             $this->em->refresh($current);
 
             return true;

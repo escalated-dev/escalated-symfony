@@ -720,8 +720,8 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->service()->begin($userId);
         $id = $this->service()->pendingFor($userId)?->getId();
         static::entityManager()->clear();
-        $this->onceLoaded(static fn (TwoFactor $row): bool => true, static function (TwoFactorService $service, TwoFactor $other): void {
-            $service->confirm($other);
+        $this->onceLoaded(static fn (TwoFactor $row): bool => $id === $row->getId(), static function () use ($id): void {
+            static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true WHERE id = ?', [$id]);
         });
 
         $this->service()->begin($userId);
@@ -729,6 +729,63 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNotNull($id);
         self::assertSame($id, $this->service()->confirmedFor($userId)?->getId());
         self::assertNotSame($id, $this->service()->pendingFor($userId)?->getId());
+    }
+
+    /** Another setup starts and ends while this one replaces the earlier. */
+    public function testOfTwoSetupsAtTheSameMomentTheNewestStays(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        static::entityManager()->clear();
+        $newest = '';
+        $this->onceLoaded(static fn (TwoFactor $row): bool => true, static function (TwoFactorService $service) use ($userId, &$newest): void {
+            $newest = $service->begin($userId)['secret'];
+        });
+
+        $this->service()->begin($userId);
+        static::entityManager()->clear();
+        self::assertSame(1, (int) static::entityManager()->getConnection()->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
+        self::assertSame($newest, $this->service()->secretOf($pending));
+    }
+
+    /** The row disappears between the locked read and the write. */
+    public function testASetupIsNotConfirmedWhenNothingWasStored(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
+        $this->onceLoaded(static fn (TwoFactor $row): bool => true, static function (): void {
+            static::entityManager()->getConnection()->executeStatement('DELETE FROM escalated_two_factors');
+        });
+
+        self::assertFalse($this->service()->confirm($pending));
+        self::assertFalse($pending->isConfirmed());
+        self::assertNull($pending->getVerifiedAt());
+        static::entityManager()->flush();
+        self::assertNull($this->enrolment($this->agent));
+    }
+
+    /** Such a pool creates its table on its first use. */
+    public function testAttemptsAreLimitedWithAPoolInTheSameDatabase(): void
+    {
+        $this->boot(['access' => ['two_factor' => true], 'guest_rate_limit' => ['cache_pool' => 'test.database_pool']], [
+            'framework' => ['cache' => ['pools' => ['test.database_pool' => ['adapter' => 'cache.adapter.doctrine_dbal', 'provider' => 'database_connection']]]],
+        ]);
+        static::entityManager()->getConnection()->executeStatement('DROP TABLE IF EXISTS cache_items');
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+
+        for ($i = 0; $i < 5; ++$i) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            self::assertLessThan(429, $this->client->getResponse()->getStatusCode());
+        }
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseStatusCodeSame(429);
     }
 
     public function testAPendingSetupIsRemovedWithoutACode(): void
@@ -852,9 +909,9 @@ final class TwoFactorTest extends EscalatedWebTestCase
     /**
      * @param array<string, mixed> $config
      */
-    private function boot(array $config = ['access' => ['two_factor' => true]]): void
+    private function boot(array $config = ['access' => ['two_factor' => true]], array $extensions = []): void
     {
-        $this->client = static::clientWithSchema(['escalated' => ['user_class' => TestUser::class, ...$config]]);
+        $this->client = static::clientWithSchema(['escalated' => ['user_class' => TestUser::class, ...$config], 'extensions' => $extensions]);
 
         $em = static::entityManager();
         $this->admin = new TestUser('admin@example.com', ['ROLE_ESCALATED_ADMIN']);

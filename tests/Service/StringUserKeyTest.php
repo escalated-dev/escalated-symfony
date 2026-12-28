@@ -143,20 +143,9 @@ class StringUserKeyTest extends TestCase
         $em->method('persist')->willReturnCallback(static function (object $entity) use (&$persisted): void {
             $persisted[] = $entity;
         });
-        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
-        $connection->method('transactional')->willReturnCallback(static fn (callable $func): mixed => $func($connection));
-        $em->method('getConnection')->willReturn($connection);
-        $query = $this->createMock(\Doctrine\ORM\Query::class);
-        $query->method('setHint')->willReturnSelf();
-        $query->method('setLockMode')->willReturnSelf();
-        $query->method('getResult')->willReturn([]);
-        $builder = $this->createMock(\Doctrine\ORM\QueryBuilder::class);
-        foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {
-            $builder->method($method)->willReturnSelf();
-        }
-        $builder->expects($this->exactly(2))->method('setParameter')->with($this->anything(), self::UUID)->willReturnSelf();
-        $builder->method('getQuery')->willReturn($query);
-        $em->method('createQueryBuilder')->willReturn($builder);
+        $repository->method('findBy')->willReturn([]);
+        // Nothing is locked for a user without rows.
+        $em->expects($this->never())->method('getConnection');
         $service = new TwoFactorService($em, new \Escalated\Symfony\Security\SecretSealer('test-secret'));
 
         $service->begin(self::UUID);

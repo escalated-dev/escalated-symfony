@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Service;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Query;
+use Doctrine\ORM\QueryBuilder;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
@@ -113,7 +115,18 @@ final class TwoFactorServiceTest extends TestCase
 
     private function service(): TwoFactorService
     {
-        return new TwoFactorService($this->createMock(EntityManagerInterface::class), new SecretSealer('test-kernel-secret'));
+        // The conditional update of a used code changes its one row.
+        $query = $this->createMock(Query::class);
+        $query->method('execute')->willReturn(1);
+        $builder = $this->createMock(QueryBuilder::class);
+        foreach (['update', 'set', 'where', 'andWhere', 'setParameter'] as $method) {
+            $builder->method($method)->willReturnSelf();
+        }
+        $builder->method('getQuery')->willReturn($query);
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('createQueryBuilder')->willReturn($builder);
+
+        return new TwoFactorService($em, new SecretSealer('test-kernel-secret'));
     }
 
     private function enrolment(TwoFactorService $service, string $secret): TwoFactor

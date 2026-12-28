@@ -111,10 +111,11 @@ With the switch on:
   roles & permissions on). `setup` creates a pending secret and flashes
   `two_factor_setup: {qr_uri, recovery_codes}`; `confirm` takes the six-digit
   `code` and flashes `two_factor_confirmed: {recovery_codes}`; `disable`
-  removes the enrolment. The secret and the eight recovery codes are stored
-  encrypted (AES-256-GCM under a key derived from `kernel.secret`) and never
-  sent in props. Changing `kernel.secret` makes existing enrolments unusable:
-  reset them.
+  takes a `code` or `recovery_code` and removes the enrolment. An unfinished
+  setup is removed without one. The secret and the eight recovery codes are
+  stored encrypted (AES-256-GCM under a key derived from `kernel.secret`) and
+  never sent in props. Changing `kernel.secret` makes existing enrolments
+  unusable: reset them.
 - **Challenge.** When a staff user with a confirmed enrolment opens any admin
   or agent route (or an admin plugin endpoint) and this session has not
   passed the challenge for them, they are redirected to
@@ -128,9 +129,9 @@ With the switch on:
 - **No replay.** The time step of each accepted code is stored
   (`last_used_step`); that step and earlier ones are refused afterwards.
   Recovery codes work once.
-- **Throttled.** The verify route allows 5 attempts per minute per user
-  (`symfony/rate-limiter`, counters in the `guest_rate_limit.cache_pool`
-  pool); the sixth answers 429 with `Retry-After`.
+- **Throttled.** The challenge and `disable` share a limit of 5 attempts per
+  minute per user (`symfony/rate-limiter`, counters in the
+  `guest_rate_limit.cache_pool` pool); the sixth answers 429 with `Retry-After`.
 - **Every sign-in is challenged.** The host firewall's `LoginSuccessEvent` and
   `LogoutEvent` clear the mark (`EventSubscriber\TwoFactorSubscriber`), so a
   new login, including one through SSO, is challenged again. Escalated does

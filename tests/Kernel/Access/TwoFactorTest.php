@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
+use Doctrine\ORM\Event\PostLoadEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\PermissionSeeder;
@@ -13,6 +14,7 @@ use Escalated\Symfony\Service\SettingsService;
 use Escalated\Symfony\Service\TwoFactorService;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
 use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -151,11 +153,11 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->boot();
         $secret = $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
-        $wrong = str_pad((string) (((int) $this->code($secret) + 1) % 1000000), 6, '0', \STR_PAD_LEFT);
+        $wrong = $this->wrongCode($secret);
 
         $this->client->request('POST', self::CHALLENGE, ['code' => $wrong]);
         self::assertResponseRedirects(self::CHALLENGE);
-        self::assertSame(['code' => 'That code is not valid.'], $this->flash('errors')[0] ?? null);
+        self::assertSame(['code' => 'That code is not valid. If you have just used it, wait for the next one.'], $this->flash('errors')[0] ?? null);
 
         $this->json('POST', self::CHALLENGE, ['code' => $wrong]);
         self::assertResponseStatusCodeSame(422);
@@ -178,7 +180,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->signIn($this->agent);
         $this->client->request('POST', self::CHALLENGE, ['code' => $code]);
         self::assertResponseRedirects(self::CHALLENGE);
-        self::assertSame(['code' => 'That code is not valid.'], $this->flash('errors')[0] ?? null);
+        self::assertSame(['code' => 'That code is not valid. If you have just used it, wait for the next one.'], $this->flash('errors')[0] ?? null);
     }
 
     public function testARecoveryCodeWorksOnce(): void
@@ -208,7 +210,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->client->loginUser($this->agent);
 
         for ($i = 0; $i < 5; ++$i) {
-            $this->client->request('POST', self::CHALLENGE, ['code' => '000000']);
+            $this->client->request('POST', self::CHALLENGE, ['code' => 'wrong']);
             self::assertResponseRedirects(self::CHALLENGE);
         }
 
@@ -219,7 +221,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         // Another user has their own budget.
         $this->enrol($this->admin);
         $this->client->loginUser($this->admin);
-        $this->client->request('POST', self::CHALLENGE, ['code' => '000000']);
+        $this->client->request('POST', self::CHALLENGE, ['code' => 'wrong']);
         self::assertResponseRedirects(self::CHALLENGE);
     }
 
@@ -291,7 +293,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         $page = $this->visit(self::ENROL);
         self::assertSame('Escalated/Admin/Settings/TwoFactor', $page['component']);
-        self::assertSame(['enabled' => false, 'pending' => false, 'required' => false], $page['props']);
+        self::assertSame(['enabled' => false, 'pending' => false, 'required' => false, 'disable_requires_code' => true], $page['props']);
 
         $this->client->request('POST', self::ENROL.'/setup');
         self::assertResponseRedirects(self::ENROL);
@@ -310,7 +312,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         foreach ($setup['recovery_codes'] as $recoveryCode) {
             self::assertStringNotContainsString($recoveryCode, (string) $row['recovery_codes']);
         }
-        self::assertSame(['enabled' => false, 'pending' => true, 'required' => false], $this->visit(self::ENROL)['props']);
+        self::assertSame(['enabled' => false, 'pending' => true, 'required' => false, 'disable_requires_code' => true], $this->visit(self::ENROL)['props']);
 
         $this->client->request('POST', self::ENROL.'/confirm', ['code' => '12345']);
         self::assertSame(['code' => 'The code must be the six digits your authenticator app shows.'], $this->flash('errors')[0] ?? null);
@@ -326,17 +328,230 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertResponseRedirects(self::CHALLENGE);
     }
 
-    public function testDisablingRemovesTheEnrolment(): void
+    public function testThePageSaysThatDisablingNeedsACode(): void
+    {
+        $this->bootEnrolledAndPassed();
+
+        $props = $this->visit(self::ENROL)['props'];
+        self::assertTrue($props['enabled']);
+        self::assertTrue($props['disable_requires_code']);
+    }
+
+    #[DataProvider('codeFields')]
+    public function testAValidCodeDisables(string $field): void
+    {
+        $secret = $this->bootEnrolledAndPassed();
+
+        $this->client->request('POST', self::ENROL.'/disable', [$field => 'code' === $field ? $this->code($secret) : strtolower($this->codes[1])]);
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame([], $this->flash('errors'));
+        self::assertSame(['Two-factor authentication disabled.'], $this->flash('success'));
+        static::entityManager()->clear();
+        self::assertNull($this->enrolment($this->agent));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function codeFields(): iterable
+    {
+        yield 'authenticator code' => ['code'];
+        yield 'recovery code' => ['recovery_code'];
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     */
+    #[DataProvider('refusedInput')]
+    public function testDisablingWithoutAValidCodeIsRefused(array $input, string $field): void
+    {
+        $this->bootEnrolledAndPassed();
+        $before = $this->storedRecoveryCodes();
+
+        $this->client->request('POST', self::ENROL.'/disable', $input);
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame([$field], array_keys($this->flash('errors')[0] ?? []));
+        self::assertSame([], $this->flash('success'));
+        self::assertStringNotContainsString('REFUSED1', serialize($this->client->getRequest()->getSession()->all()).serialize($this->client->getRequest()->getSession()->getFlashBag()->peekAll()));
+
+        $this->json('POST', self::ENROL.'/disable', $input);
+        self::assertResponseStatusCodeSame(422);
+        self::assertSame([$field], array_keys($this->body()['errors']));
+
+        static::entityManager()->clear();
+        self::assertTrue($this->enrolment($this->agent)?->isConfirmed());
+        self::assertSame($before, $this->storedRecoveryCodes());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function refusedInput(): iterable
+    {
+        yield 'nothing' => [[], 'code'];
+        yield 'empty code' => [['code' => ''], 'code'];
+        yield 'not a number' => [['code' => 'REFUSED1'], 'code'];
+        yield 'a list' => [['code' => ['1']], 'code'];
+        yield 'a list of recovery codes' => [['recovery_code' => ['1']], 'code'];
+        yield 'code too long' => [['code' => 'REFUSED1 REFUSED1'], 'code'];
+        yield 'recovery code too long' => [['recovery_code' => str_repeat('REFUSED1-', 8)], 'recovery_code'];
+        yield 'wrong recovery code' => [['recovery_code' => 'REFUSED1-REFUSED1'], 'recovery_code'];
+    }
+
+    public function testDisablingWithAWrongSixDigitCodeIsRefused(): void
+    {
+        $secret = $this->bootEnrolledAndPassed();
+
+        $this->client->request('POST', self::ENROL.'/disable', ['code' => $this->wrongCode($secret)]);
+        self::assertArrayHasKey('code', $this->flash('errors')[0] ?? []);
+        static::entityManager()->clear();
+        self::assertNotNull($this->enrolment($this->agent));
+    }
+
+    public function testDisablingRefusesACodeAlreadyUsed(): void
     {
         $this->boot();
         $secret = $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
-        $this->client->request('POST', self::CHALLENGE, ['code' => $this->code($secret)]);
+        $code = $this->code($secret);
+        $this->client->request('POST', self::CHALLENGE, ['code' => $code]);
+        self::assertResponseRedirects(self::DASHBOARD);
 
-        $this->client->request('POST', self::ENROL.'/disable');
-        self::assertResponseRedirects(self::ENROL);
+        $this->client->request('POST', self::ENROL.'/disable', ['code' => $code]);
+        self::assertArrayHasKey('code', $this->flash('errors')[0] ?? []);
+        $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => $this->codes[0]]);
         static::entityManager()->clear();
         self::assertNull($this->enrolment($this->agent));
+    }
+
+    public function testDisablingSharesTheAttemptsOfTheChallenge(): void
+    {
+        // The challenge took the first of the five attempts.
+        $this->bootEnrolledAndPassed();
+
+        for ($i = 0; $i < 4; ++$i) {
+            $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => 'wrong']);
+            self::assertResponseRedirects(self::ENROL);
+        }
+
+        $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => $this->codes[1]]);
+        self::assertResponseStatusCodeSame(429);
+        self::assertTrue($this->client->getResponse()->headers->has('Retry-After'));
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[1]]);
+        self::assertResponseStatusCodeSame(429);
+        static::entityManager()->clear();
+        self::assertNotNull($this->enrolment($this->agent));
+    }
+
+    public function testAFailedRemovalDoesNotUseUpTheCode(): void
+    {
+        $this->bootEnrolledAndPassed();
+        $before = $this->storedRecoveryCodes();
+        static::entityManager()->getEventManager()->addEventListener('postRemove', new class {
+            public function postRemove(): void
+            {
+                throw new \RuntimeException('stopped');
+            }
+        });
+
+        $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => $this->codes[1]]);
+        self::assertResponseStatusCodeSame(500);
+        self::assertSame($before, $this->storedRecoveryCodes());
+    }
+
+    /** Another request used the code, or removed the enrolment, after this one read it. */
+    #[DataProvider('staleEnrolments')]
+    public function testAStaleEnrolmentDoesNotAcceptACode(string $field, string $meanwhile): void
+    {
+        $this->boot();
+        $secret = $this->enrol($this->agent);
+        $code = 'code' === $field ? $this->code($secret) : $this->codes[0];
+        $use = fn (TwoFactor $twoFactor): bool => 'code' === $field
+            ? $this->service()->verifyAndConsume($twoFactor, $code)
+            : $this->service()->useRecoveryCode($twoFactor, $code);
+
+        static::entityManager()->clear();
+        $stale = $this->enrolment($this->agent);
+        self::assertNotNull($stale);
+        $connection = static::entityManager()->getConnection();
+        if ('used' === $meanwhile) {
+            $other = clone $stale;
+            self::assertTrue($use($other));
+        } else {
+            $connection->executeStatement('DELETE FROM escalated_two_factors');
+        }
+        $stored = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors');
+
+        self::assertFalse($use($stale));
+        static::entityManager()->flush();
+        self::assertSame($stored, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors'), 'a later flush writes nothing');
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function staleEnrolments(): iterable
+    {
+        foreach (['code', 'recovery_code'] as $field) {
+            foreach (['used', 'removed'] as $meanwhile) {
+                yield $field.', '.$meanwhile => [$field, $meanwhile];
+            }
+        }
+    }
+
+    /** Without row locks (SQLite) the setup can be confirmed after it was read. */
+    public function testASetupConfirmedAfterItWasReadIsNotRemovedWithoutACode(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        static::entityManager()->clear();
+        static::entityManager()->getEventManager()->addEventListener('postLoad', new class {
+            private bool $done = false;
+
+            public function postLoad(PostLoadEventArgs $event): void
+            {
+                if (!$this->done && $event->getObject() instanceof TwoFactor) {
+                    $this->done = true;
+                    $event->getObjectManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
+                }
+            }
+        });
+
+        self::assertSame(['code' => 'needed'], $this->service()->removeChecked($userId, static fn (TwoFactor $confirmed): array => ['code' => 'needed']));
+        static::entityManager()->clear();
+        self::assertTrue($this->enrolment($this->agent)?->isConfirmed());
+    }
+
+    public function testASetupConfirmedMeanwhileIsNotRemovedWithoutACode(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        self::assertFalse($this->service()->pendingFor($userId)?->isConfirmed());
+        // Another request confirms it; the entity loaded here is out of date.
+        static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
+
+        self::assertSame(['code' => 'needed'], $this->service()->removeChecked($userId, static fn (TwoFactor $confirmed): array => ['code' => 'needed']));
+        static::entityManager()->clear();
+        self::assertNotNull($this->enrolment($this->agent));
+    }
+
+    public function testAPendingSetupIsRemovedWithoutACode(): void
+    {
+        $this->boot();
+        $this->client->loginUser($this->agent);
+        $this->client->request('POST', self::ENROL.'/setup');
+        self::assertNotNull($this->enrolment($this->agent));
+
+        // Once with the setup, once with nothing to remove.
+        for ($i = 0; $i < 2; ++$i) {
+            $this->client->request('POST', self::ENROL.'/disable');
+            self::assertResponseRedirects(self::ENROL);
+            self::assertSame([], $this->flash('errors'));
+            static::entityManager()->clear();
+            self::assertNull($this->enrolment($this->agent));
+        }
     }
 
     public function testCustomersCannotEnrol(): void
@@ -479,6 +694,24 @@ final class TwoFactorTest extends EscalatedWebTestCase
         return $enrolment['secret'];
     }
 
+    /** The agent, enrolled and past the challenge (with the first recovery code); the secret. */
+    private function bootEnrolledAndPassed(): string
+    {
+        $this->boot();
+        $secret = $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseRedirects(self::DASHBOARD);
+
+        return $secret;
+    }
+
+    /** The sealed recovery codes as stored: they change whenever one is used. */
+    private function storedRecoveryCodes(): string
+    {
+        return (string) static::entityManager()->getConnection()->fetchOne('SELECT recovery_codes FROM escalated_two_factors');
+    }
+
     private function enrolment(TestUser $user): ?TwoFactor
     {
         return static::entityManager()->getRepository(TwoFactor::class)->findOneBy(['userId' => $user->getId()]);
@@ -489,6 +722,17 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $totp = new Google2FA();
 
         return $totp->oathTotp($secret, $totp->getTimestamp());
+    }
+
+    /** Six digits that no time step near now gives. */
+    private function wrongCode(string $secret): string
+    {
+        $totp = new Google2FA();
+        $near = array_map(static fn (int $drift): string => $totp->oathTotp($secret, $totp->getTimestamp() + $drift), range(-3, 3));
+        for ($wrong = 0; \in_array($code = \sprintf('%06d', $wrong), $near, true); ++$wrong) {
+        }
+
+        return $code;
     }
 
     /** Sign in again through the host firewall (dispatches LoginSuccessEvent). */

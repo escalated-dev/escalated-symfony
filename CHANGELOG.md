@@ -13,6 +13,15 @@
 
 - The quick start and getting started guide add the GitHub repository as a Composer VCS repository before `composer require`, because the package is not on Packagist.
 
+### Security
+
+- Turning two-factor off needs an authenticator or recovery code. The attempts count towards the same limit as the challenge, 5 per minute per user. An unfinished setup is still removed without a code.
+- An authenticator or recovery code can be used only once, also by two sign-ins at the same moment.
+
+### Upgrading
+
+- Update the published `@escalated-dev/escalated` UI assets together with this version. Older ones do not send the code that turning two-factor off now needs.
+
 ## [0.3.16] - 2026-12-19
 
 ### Added

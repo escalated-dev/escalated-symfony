@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\EntityNotFoundException;
+use Doctrine\ORM\Query;
+use Escalated\Symfony\Doctrine\UserIdType;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
@@ -109,6 +114,76 @@ class TwoFactorService
         return \count($rows);
     }
 
+    /**
+     * Remove the user's enrolments at their own request. A confirmed one is
+     * first handed to `$check`; when that returns errors nothing is removed.
+     *
+     * One transaction, so a code is not used up when the removal fails. The
+     * rows are read again under a lock, and an unfinished setup is deleted
+     * only while it is unfinished (SQLite has no row locks): when it was
+     * confirmed meanwhile, the next round asks for the code.
+     *
+     * @param callable(TwoFactor): (array<string, string>|null) $check
+     *
+     * @return array<string, string>|null the errors of `$check`
+     */
+    public function removeChecked(int|string $userId, callable $check): ?array
+    {
+        return $this->em->wrapInTransaction(function () use ($userId, $check): ?array {
+            do {
+                $rows = $this->lockedRows($userId);
+                $confirmed = array_values(array_filter($rows, static fn (TwoFactor $row): bool => $row->isConfirmed()));
+                $errors = [] !== $confirmed ? $check($confirmed[0]) : null;
+                if (null !== $errors) {
+                    return $errors;
+                }
+
+                $changed = false;
+                foreach ($rows as $row) {
+                    if ($row->isConfirmed()) {
+                        $this->em->remove($row);
+                    } else {
+                        $changed = !$this->deletePending($row) || $changed;
+                    }
+                }
+                $this->em->flush();
+            } while ($changed);
+
+            return null;
+        });
+    }
+
+    /**
+     * @return list<TwoFactor>
+     */
+    private function lockedRows(int|string $userId): array
+    {
+        return $this->em->createQueryBuilder()
+            ->select('t')
+            ->from(TwoFactor::class, 't')
+            ->where('t.userId = :userId')
+            ->setParameter('userId', $userId, UserIdType::NAME)
+            ->orderBy('t.id', 'ASC')
+            ->getQuery()
+            ->setHint(Query::HINT_REFRESH, true)
+            ->setLockMode(LockMode::PESSIMISTIC_WRITE)
+            ->getResult();
+    }
+
+    private function deletePending(TwoFactor $pending): bool
+    {
+        $deleted = $this->em->createQueryBuilder()
+            ->delete(TwoFactor::class, 't')
+            ->where('t.id = :id')
+            ->andWhere('t.isEnabled = false')
+            ->setParameter('id', $pending->getId())
+            ->getQuery()
+            ->execute();
+        $this->em->detach($pending);
+
+        return 1 === $deleted;
+    }
+
     public function confirmedFor(int|string|null $userId): ?TwoFactor
     {
         if (null === $userId) {
@@ -153,10 +228,7 @@ class TwoFactorService
             return false;
         }
 
-        $twoFactor->setLastUsedStep($step);
-        $this->em->flush();
-
-        return true;
+        return $this->storeUse($twoFactor, 'lastUsedStep', $twoFactor->getLastUsedStep(), $step);
     }
 
     /** Use a recovery code: true, and the code is removed, when it matches one. */
@@ -171,10 +243,8 @@ class TwoFactorService
         foreach ($codes as $index => $candidate) {
             if (hash_equals(strtoupper($candidate), $code)) {
                 unset($codes[$index]);
-                $this->storeRecoveryCodes($twoFactor, array_values($codes));
-                $this->em->flush();
 
-                return true;
+                return $this->storeUse($twoFactor, 'sealedRecoveryCodes', $twoFactor->getSealedRecoveryCodes(), $this->sealRecoveryCodes(array_values($codes)));
             }
         }
 
@@ -229,7 +299,56 @@ class TwoFactorService
      */
     private function storeRecoveryCodes(TwoFactor $twoFactor, array $codes): void
     {
-        $twoFactor->setSealedRecoveryCodes($this->sealer->seal(json_encode($codes, \JSON_THROW_ON_ERROR), self::RECOVERY_CONTEXT));
+        $twoFactor->setSealedRecoveryCodes($this->sealRecoveryCodes($codes));
+    }
+
+    /**
+     * @param list<string> $codes
+     */
+    private function sealRecoveryCodes(array $codes): string
+    {
+        return $this->sealer->seal(json_encode($codes, \JSON_THROW_ON_ERROR), self::RECOVERY_CONTEXT);
+    }
+
+    /**
+     * Record that a code was used, only while the stored value is still the
+     * one read: of two requests with the same code, one succeeds, and none
+     * does once the enrolment is gone. The entity is left clean either way,
+     * so a later flush does not write it.
+     */
+    private function storeUse(TwoFactor $twoFactor, string $field, int|string|null $read, int|string $new): bool
+    {
+        $query = $this->em->createQueryBuilder()
+            ->update(TwoFactor::class, 't')
+            ->set('t.'.$field, ':new')
+            ->set('t.updatedAt', ':now')
+            ->where('t.id = :id')
+            ->andWhere(null === $read ? 't.'.$field.' IS NULL' : 't.'.$field.' = :read')
+            ->setParameter('new', $new)
+            ->setParameter('now', new \DateTimeImmutable(), Types::DATETIME_IMMUTABLE)
+            ->setParameter('id', $twoFactor->getId());
+        if (null !== $read) {
+            $query->setParameter('read', $read);
+        }
+
+        if (1 !== $query->getQuery()->execute()) {
+            $this->em->detach($twoFactor);
+
+            return false;
+        }
+
+        'lastUsedStep' === $field ? $twoFactor->setLastUsedStep((int) $new) : $twoFactor->setSealedRecoveryCodes((string) $new);
+        if ($this->em->contains($twoFactor)) {
+            try {
+                $this->em->refresh($twoFactor);
+            } catch (EntityNotFoundException) {
+                $this->em->detach($twoFactor);
+
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function normalizeCode(string $code): string

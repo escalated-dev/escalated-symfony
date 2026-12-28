@@ -91,8 +91,8 @@ services:
 
     # Two-factor (ADR 2026-10-29-configurable-access-features): TOTP through
     # pragmarx/google2fa, secrets and recovery codes sealed under kernel.secret,
-    # and the verify route limited to 5 attempts per minute per user (counters
-    # in the guest rate limit cache pool).
+    # and the verify and disable routes limited together to 5 attempts per
+    # minute per user (counters in the guest rate limit cache pool).
     Escalated\Symfony\Security\SecretSealer:
         arguments:
             $secret: '%kernel.secret%'

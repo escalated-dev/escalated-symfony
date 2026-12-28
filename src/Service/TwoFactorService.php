@@ -118,9 +118,9 @@ class TwoFactorService
      * first handed to `$check`; when that returns errors nothing is removed.
      *
      * One transaction, so a code is not used up when the removal fails. The
-     * rows are read again under a lock, and each is deleted only as it was
-     * read: when a setup was confirmed meanwhile, the next round asks for the
-     * code. Nothing is flushed, so other pending changes stay pending.
+     * rows are read again under a lock, so no other request changes them until
+     * they are deleted; a row that is not as it was read stops the removal.
+     * Nothing is flushed, so other pending changes stay pending.
      *
      * @param callable(TwoFactor): (array<string, string>|null) $check
      *
@@ -130,26 +130,20 @@ class TwoFactorService
     {
         return $this->em->getConnection()->transactional(function () use ($userId, $check): ?array {
             $this->lockRows($userId);
-            do {
-                $rows = $this->freshRows('userId', $userId);
-                $confirmed = array_values(array_filter($rows, static fn (TwoFactor $row): bool => $row->isConfirmed()));
-                $errors = [] !== $confirmed ? $check($confirmed[0]) : null;
-                if (null !== $errors) {
-                    return $errors;
-                }
+            $rows = $this->freshRows('userId', $userId);
+            $confirmed = array_values(array_filter($rows, static fn (TwoFactor $row): bool => $row->isConfirmed()));
+            $errors = [] !== $confirmed ? $check($confirmed[0]) : null;
+            if (null !== $errors) {
+                return $errors;
+            }
 
-                // Before the deletes: after a rollback they are read anew.
-                array_walk($rows, fn (TwoFactor $row) => $this->em->detach($row));
-                // Unfinished setups first: a confirmed enrolment goes only
-                // when no other round, which may refuse the code, follows.
-                usort($rows, static fn (TwoFactor $a, TwoFactor $b): int => $a->isConfirmed() <=> $b->isConfirmed());
-                $changed = false;
-                foreach ($rows as $row) {
-                    if ($changed = !$this->deleteAsRead($row)) {
-                        break;
-                    }
+            // Before the deletes: after a rollback they are read anew.
+            array_walk($rows, fn (TwoFactor $row) => $this->em->detach($row));
+            foreach ($rows as $row) {
+                if (!$this->deleteAsRead($row)) {
+                    throw new \RuntimeException('Two-factor authentication could not be disabled: the enrolment has changed.');
                 }
-            } while ($changed);
+            }
 
             return null;
         });

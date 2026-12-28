@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
+use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\Event\PostLoadEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
@@ -450,13 +451,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
     {
         $this->bootEnrolledAndPassed();
         $before = $this->storedRecoveryCodes();
-        // A row that refers to the enrolment stops the delete.
-        $connection = static::entityManager()->getConnection();
-        if (false !== stripos($connection->getDatabasePlatform()::class, 'sqlite')) {
-            $connection->executeStatement('PRAGMA foreign_keys = ON');
-        }
-        $connection->executeStatement('CREATE TABLE test_holds (two_factor_id INTEGER NOT NULL, FOREIGN KEY (two_factor_id) REFERENCES escalated_two_factors (id))');
-        $connection->executeStatement('INSERT INTO test_holds SELECT id FROM escalated_two_factors');
+        $this->holdEnrolments();
 
         $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => $this->codes[1]]);
         self::assertResponseStatusCodeSame(500);
@@ -465,7 +460,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $twoFactor = $this->enrolment($this->agent);
         self::assertNotNull($twoFactor);
         self::assertSame($before, $twoFactor->getSealedRecoveryCodes(), 'the entity is in step too');
-        $connection->executeStatement('DROP TABLE test_holds');
+        static::entityManager()->getConnection()->executeStatement('DROP TABLE test_holds');
     }
 
     /** The host may have changes of its own waiting for its next flush. */
@@ -732,23 +727,45 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** Another setup starts and ends while this one replaces the earlier. */
-    public function testOfTwoSetupsAtTheSameMomentTheNewestStays(): void
+    public function testASetupReplacedByANewerOneShowsNoSecret(): void
     {
         $this->boot();
         $userId = (int) $this->agent->getId();
         $this->service()->begin($userId);
         static::entityManager()->clear();
+        $this->client->loginUser($this->agent);
         $newest = '';
         $this->onceLoaded(static fn (TwoFactor $row): bool => true, static function (TwoFactorService $service) use ($userId, &$newest): void {
             $newest = $service->begin($userId)['secret'];
         });
 
-        $this->service()->begin($userId);
+        $this->client->request('POST', self::ENROL.'/setup');
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame([['code' => 'Another two-factor setup was started at the same moment. Start again.']], $this->flash('errors'));
+        self::assertSame([], $this->flash('two_factor_setup'));
         static::entityManager()->clear();
         self::assertSame(1, (int) static::entityManager()->getConnection()->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
         $pending = $this->service()->pendingFor($userId);
         self::assertNotNull($pending);
         self::assertSame($newest, $this->service()->secretOf($pending));
+    }
+
+    public function testASetupThatCannotReplaceTheEarlierOneLeavesIt(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        $connection = static::entityManager()->getConnection();
+        $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors');
+        $this->holdEnrolments();
+
+        try {
+            $this->service()->begin($userId);
+            self::fail('The setup went on.');
+        } catch (ForeignKeyConstraintViolationException) {
+        }
+        self::assertSame($before, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors'));
+        $connection->executeStatement('DROP TABLE test_holds');
     }
 
     /** The row disappears between the locked read and the write. */
@@ -1001,6 +1018,17 @@ final class TwoFactorTest extends EscalatedWebTestCase
             }
         };
         static::entityManager()->getEventManager()->addEventListener('postLoad', $listener);
+    }
+
+    /** A row that refers to each enrolment stops its delete. */
+    private function holdEnrolments(): void
+    {
+        $connection = static::entityManager()->getConnection();
+        if (false !== stripos($connection->getDatabasePlatform()::class, 'sqlite')) {
+            $connection->executeStatement('PRAGMA foreign_keys = ON');
+        }
+        $connection->executeStatement('CREATE TABLE test_holds (two_factor_id INTEGER NOT NULL, FOREIGN KEY (two_factor_id) REFERENCES escalated_two_factors (id))');
+        $connection->executeStatement('INSERT INTO test_holds SELECT id FROM escalated_two_factors');
     }
 
     private function storedRecoveryCodes(): string

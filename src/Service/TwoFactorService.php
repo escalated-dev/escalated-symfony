@@ -75,10 +75,12 @@ class TwoFactorService
      * Start (or restart) a pending enrolment for the user: any earlier pending
      * one is replaced. A confirmed enrolment is left alone, also when it was
      * confirmed at this moment; disable it first. Of two setups at the same
-     * moment the newest stays. Nothing is locked: on MySQL, first setups that
-     * lock before they insert stop each other.
+     * moment the newest counts. Nothing is locked before the insert: on MySQL,
+     * first setups that do so stop each other.
      *
      * @return array{secret: string, recovery_codes: list<string>}
+     *
+     * @throws \DomainException when another setup has already replaced this one
      */
     public function begin(int|string $userId): array
     {
@@ -88,14 +90,28 @@ class TwoFactorService
         $twoFactor = (new TwoFactor())->setUserId($userId)->setMethod('totp');
         $this->storeSecret($twoFactor, $secret);
         $this->storeRecoveryCodes($twoFactor, $codes);
-        $this->em->persist($twoFactor);
-        $this->em->flush();
+        try {
+            $this->em->getConnection()->transactional(function () use ($userId, $twoFactor): void {
+                $this->em->persist($twoFactor);
+                $this->em->flush();
+                $this->em->detach($twoFactor);
 
-        foreach ($this->em->getRepository(TwoFactor::class)->findBy(['userId' => $userId, 'isEnabled' => false]) as $pending) {
-            if ($pending->getId() < $twoFactor->getId()) {
-                $this->em->detach($pending);
-                $this->deleteAsRead($pending);
-            }
+                foreach ($this->em->getRepository(TwoFactor::class)->findBy(['userId' => $userId, 'isEnabled' => false], ['id' => 'ASC']) as $pending) {
+                    if ($pending->getId() < $twoFactor->getId()) {
+                        $this->em->detach($pending);
+                        $this->deleteAsRead($pending);
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            // As after a failed flush: what it wrote was rolled back.
+            $this->em->close();
+
+            throw $e;
+        }
+
+        if ($this->pendingFor($userId)?->getId() !== $twoFactor->getId()) {
+            throw new \DomainException('Another two-factor setup was started at the same moment.');
         }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];

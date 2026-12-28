@@ -75,7 +75,11 @@ class TwoFactorController extends AbstractController
             return $this->back();
         }
 
-        $enrolment = $this->twoFactor->begin($userKey);
+        try {
+            $enrolment = $this->twoFactor->begin($userKey);
+        } catch (\DomainException) {
+            return $this->invalid('Another two-factor setup was started at the same moment. Start again.');
+        }
         $this->addFlash('two_factor_setup', [
             'qr_uri' => $this->twoFactor->qrUri($enrolment['secret'], $this->accountName()),
             'recovery_codes' => $enrolment['recovery_codes'],

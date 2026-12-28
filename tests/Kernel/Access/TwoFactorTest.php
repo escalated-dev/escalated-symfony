@@ -10,6 +10,7 @@ use Doctrine\ORM\Event\PostLoadEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\TwoFactor;
+use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\PermissionSeeder;
 use Escalated\Symfony\Security\SecretSealer;
 use Escalated\Symfony\Security\TwoFactorSession;
@@ -462,6 +463,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $twoFactor = $this->enrolment($this->agent);
         self::assertNotNull($twoFactor);
         self::assertSame($before, $twoFactor->getSealedRecoveryCodes(), 'the entity is in step too');
+        self::assertEquals(2, static::entityManager()->getConnection()->fetchOne('SELECT attempts FROM escalated_two_factors'), 'the attempt stays counted, after the one of the sign-in');
         static::entityManager()->getConnection()->executeStatement('DROP TABLE test_holds');
     }
 
@@ -852,6 +854,77 @@ final class TwoFactorTest extends EscalatedWebTestCase
         static::entityManager()->clear();
         self::assertSame($second->getId(), $this->service()->confirmedFor($userId)?->getId());
         self::assertSame($first->getId(), $this->service()->pendingFor($userId)?->getId());
+    }
+
+    /** Of two setups at the same moment the newest counts. */
+    public function testTheOlderOfTwoPendingSetupsIsNotConfirmed(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        $older = $this->service()->pendingFor($userId);
+        self::assertNotNull($older);
+        $newer = (new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x');
+        static::entityManager()->persist($newer);
+        static::entityManager()->flush();
+
+        self::assertFalse($this->service()->confirm($older));
+        self::assertNull($this->service()->confirmedFor($userId));
+        self::assertTrue($this->service()->confirm($newer));
+    }
+
+    /** A setup confirmed after the read that decided on the count. */
+    #[DataProvider('codeRoutes')]
+    public function testACodeIsNotCheckedWithoutACount(string $route, int $reads): void
+    {
+        $this->boot();
+        $service = new class(static::entityManager(), static::getContainer()->get(SecretSealer::class), static::getContainer()->get(AccessFeatures::class)) extends TwoFactorService {
+            public int $reads = 0;
+
+            public function confirmedFor(int|string|null $userId): ?TwoFactor
+            {
+                $confirmed = parent::confirmedFor($userId);
+                if (0 === --$this->reads) {
+                    $this->confirm($this->pendingFor($userId) ?? throw new \LogicException('No pending setup.'));
+                }
+
+                return $confirmed;
+            }
+        };
+        static::getContainer()->set(TwoFactorService::class, $service);
+        $secret = $service->begin((int) $this->agent->getId())['secret'];
+        $this->client->loginUser($this->agent);
+        $service->reads = $reads;
+
+        $this->client->request('POST', $route, ['code' => $this->code($secret)]);
+        self::assertResponseStatusCodeSame(303);
+
+        static::entityManager()->clear();
+        $enrolment = $this->enrolment($this->agent);
+        self::assertTrue($enrolment?->isConfirmed());
+        self::assertNull($enrolment->getLastUsedStep());
+    }
+
+    /** With the reads of the enrolment up to the one that decides on the count. */
+    public static function codeRoutes(): iterable
+    {
+        yield 'challenge' => [self::CHALLENGE, 1];
+        yield 'disable' => [self::ENROL.'/disable', 2];
+    }
+
+    /** The code of a confirmed enrolment is only checked where it is counted. */
+    public function testASetupConfirmedMeanwhileDoesNotAcceptACodeAsPending(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $secret = $this->service()->begin($userId)['secret'];
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
+        $this->asAnotherRequest(static function (TwoFactorService $service, TwoFactor $other): void {
+            self::assertTrue($service->confirm($other));
+        });
+
+        self::assertFalse($this->service()->verifyAndConsume($pending, $this->code($secret)));
     }
 
     public function testAPendingSetupIsRemovedWithoutACode(): void

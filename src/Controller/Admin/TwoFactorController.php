@@ -123,7 +123,8 @@ class TwoFactorController extends AbstractController
     {
         $userKey = $this->staffKey();
 
-        if (null !== $tooMany = $this->tooManyTwoFactorAttempts($userKey)) {
+        $counted = $this->twoFactor->confirmedFor($userKey);
+        if (null !== $counted && null !== $tooMany = $this->tooManyTwoFactorAttempts($counted)) {
             return $tooMany;
         }
 
@@ -131,7 +132,10 @@ class TwoFactorController extends AbstractController
         $submitted = self::submittedTwoFactorCode($request);
         $errors = $this->twoFactor->removeChecked(
             $userKey,
-            fn (TwoFactor $confirmed): ?array => $this->twoFactorCodeError($request, $confirmed, $submitted, 'Escalated: two-factor code refused, two-factor stays on'),
+            // Only the enrolment the attempt was counted on has its code checked.
+            fn (TwoFactor $confirmed): ?array => $confirmed->getId() === $counted?->getId()
+                ? $this->twoFactorCodeError($request, $confirmed, $submitted, 'Escalated: two-factor code refused, two-factor stays on')
+                : ['code' => 'Two-factor authentication was changed at the same moment. Try again.'],
         );
         if (null !== $errors) {
             if (TwoFactorSubscriber::wantsJson($request)) {

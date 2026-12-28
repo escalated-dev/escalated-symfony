@@ -17,12 +17,13 @@ use Symfony\Component\HttpFoundation\Response;
 trait ChecksTwoFactorCode
 {
     /**
-     * Count an attempt: 5 per minute per user, over both routes. The 429 to
-     * answer when there are none left, else null.
+     * Count an attempt on the enrolment whose code is checked next: 5 per
+     * minute, over both routes. The 429 to answer when there are none left,
+     * else null.
      */
-    private function tooManyTwoFactorAttempts(int|string $userKey): ?Response
+    private function tooManyTwoFactorAttempts(TwoFactor $confirmed): ?Response
     {
-        $retryAfter = $this->twoFactor->countAttempt($userKey);
+        $retryAfter = $this->twoFactor->countAttempt($confirmed);
         if (null === $retryAfter) {
             return null;
         }

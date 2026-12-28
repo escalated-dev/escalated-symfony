@@ -71,14 +71,14 @@ class TwoFactorChallengeController extends AbstractController
     {
         $userKey = $this->userKey();
 
-        // Counted before anything is checked.
-        if (null !== $tooMany = $this->tooManyTwoFactorAttempts($userKey)) {
-            return $tooMany;
-        }
-
         $twoFactor = $this->twoFactor->confirmedFor($userKey);
         if (null === $twoFactor) {
             return $this->toIntended($request);
+        }
+
+        // Counted before anything is checked.
+        if (null !== $tooMany = $this->tooManyTwoFactorAttempts($twoFactor)) {
+            return $tooMany;
         }
 
         $errors = $this->twoFactorCodeError($request, $twoFactor, self::submittedTwoFactorCode($request), 'Escalated: two-factor challenge failed');

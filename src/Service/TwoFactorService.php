@@ -123,8 +123,9 @@ class TwoFactorService
 
     /**
      * Enable a pending enrolment; false when it is gone or no longer pending,
-     * or when another one of the user is confirmed. Two setups at the same
-     * moment can both be pending, so all of the user's rows are held.
+     * when another one of the user is confirmed, or when a newer setup exists.
+     * Two setups at the same moment can both be pending, so all of the user's
+     * rows are held, and the checks read again after that.
      */
     public function confirm(TwoFactor $twoFactor): bool
     {
@@ -135,6 +136,7 @@ class TwoFactorService
             array_map($this->locked(...), $ids);
 
             return null === $this->confirmedFor($userId)
+                && $this->pendingFor($userId)?->getId() === $twoFactor->getId()
                 && $this->useLocked($twoFactor, static fn (): array => ['isEnabled' => true, 'verifiedAt' => new \DateTimeImmutable()]);
         });
     }
@@ -192,18 +194,14 @@ class TwoFactorService
     }
 
     /**
-     * Count an attempt to enter a code: null, or the seconds to wait when
-     * there are none left. Each step is one conditional write, so simultaneous
-     * requests cannot share an attempt. Without a confirmed enrolment there is
-     * no code to guess, and nothing is counted.
+     * Count an attempt to enter a code of this confirmed enrolment: null, or
+     * the seconds to wait when there are none left. Each step is one
+     * conditional write, so simultaneous requests cannot share an attempt. Not
+     * part of the removal's transaction, so one that fails keeps the count.
      */
-    public function countAttempt(int|string $userId): ?int
+    public function countAttempt(TwoFactor $confirmed): ?int
     {
-        $id = $this->confirmedFor($userId)?->getId();
-        if (null === $id) {
-            return null;
-        }
-
+        $id = $confirmed->getId();
         $now = time();
         $this->em->createQueryBuilder()
             ->update(TwoFactor::class, 't')
@@ -288,17 +286,20 @@ class TwoFactorService
 
     /**
      * Store the fields `$use` returns for the enrolment as it is now, under
-     * the lock; false when that is null or the enrolment is gone. So of
-     * two requests with the same code one succeeds, and two with different
-     * codes both do. Nothing is flushed, so other pending changes stay pending.
+     * the lock; false when that is null, or when the enrolment is gone or was
+     * confirmed since it was read. So of two requests with the same code one
+     * succeeds, and two with different codes both do. Nothing is flushed, so
+     * other pending changes stay pending.
      *
      * @param callable(TwoFactor): (array<string, mixed>|null) $use
      */
     private function useLocked(TwoFactor $twoFactor, callable $use): bool
     {
-        return $this->em->getConnection()->transactional(function () use ($twoFactor, $use): bool {
+        $confirmed = $twoFactor->isConfirmed();
+
+        return $this->em->getConnection()->transactional(function () use ($twoFactor, $confirmed, $use): bool {
             $current = $this->locked($twoFactor->getId());
-            $new = null !== $current ? $use($current) : null;
+            $new = $current?->isConfirmed() === $confirmed ? $use($current) : null;
             if (null === $new) {
                 return false;
             }
@@ -339,7 +340,7 @@ class TwoFactorService
             return null;
         }
 
-        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => true]);
+        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => true], ['id' => 'ASC']);
     }
 
     public function pendingFor(int|string|null $userId): ?TwoFactor

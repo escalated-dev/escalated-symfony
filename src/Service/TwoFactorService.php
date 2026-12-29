@@ -112,7 +112,11 @@ class TwoFactorService
         $sealedCodes = $this->sealRecoveryCodes($codes);
         if (null !== $twoFactor) {
             // The row keeps its ID: an entity that took over the new secret could confirm it.
-            $this->em->detach($twoFactor);
+            // Nor may a flush save what the host has changed in the earlier setup.
+            $managed = $this->em->getUnitOfWork()->tryGetById($twoFactor->getId(), TwoFactor::class);
+            if ($managed instanceof TwoFactor) {
+                $this->em->detach($managed);
+            }
             if (!$this->useLocked(clone $twoFactor, static fn (): array => ['sealedSecret' => $sealedSecret, 'sealedRecoveryCodes' => $sealedCodes, 'lastUsedStep' => null])) {
                 throw new \DomainException('The two-factor setup was changed at the same moment.');
             }
@@ -188,25 +192,47 @@ class TwoFactorService
     private function transactional(callable $do): mixed
     {
         $connection = $this->em->getConnection();
-        $began = false;
+        $level = $connection->getTransactionNestingLevel();
         try {
-            return $connection->transactional(static function () use ($do, &$began): mixed {
-                $began = true;
-
-                return $do();
-            });
+            $connection->beginTransaction();
         } catch (\Throwable $e) {
-            // SQLite keeps a transaction open that it could not commit, and DBAL takes it for ended.
-            if ($began && !$connection->isTransactionActive() && $connection->getDatabasePlatform() instanceof SQLitePlatform) {
-                self::endOnSqlite($connection);
+            throw self::tryAgain($e);
+        }
+
+        $done = false;
+        try {
+            $result = $do();
+            $done = true;
+            // Not Connection::transactional(): that of DBAL 3 ignores a commit that returns false.
+            if (false === $connection->commit()) {
+                throw new \RuntimeException('The transaction was not committed.');
             }
 
-            throw self::tryAgain($e);
+            return $result;
+        } catch (\Throwable $e) {
+            $this->rollBackTo($level);
+
+            // SQLite refuses a commit while another connection is reading.
+            throw $done && $connection->getDatabasePlatform() instanceof SQLitePlatform ? new ServiceUnavailableHttpException(1, self::CHANGED, $e) : self::tryAgain($e);
         }
     }
 
-    private static function endOnSqlite(Connection $connection): void
+    /** End what transactional() has begun, and nothing of the host. */
+    private function rollBackTo(int $level): void
     {
+        $connection = $this->em->getConnection();
+        try {
+            if ($connection->getTransactionNestingLevel() > $level) {
+                $connection->rollBack();
+            }
+        } catch (\Throwable) {
+            // A deadlock on MySQL has ended the transaction, and the savepoint with it.
+        }
+        if ($connection->isTransactionActive() || !$connection->getDatabasePlatform() instanceof SQLitePlatform) {
+            return;
+        }
+
+        // SQLite keeps a transaction open that it could not commit, and DBAL takes it for ended.
         $native = $connection->getNativeConnection();
         if ($native instanceof \PDO) {
             // PDO keeps count of it too.
@@ -226,15 +252,10 @@ class TwoFactorService
     /** The answer when another request was in the way, else the error itself. */
     private static function tryAgain(\Throwable $e): \Throwable
     {
-        // A failed rollback hides it: after a deadlock on MySQL, which removes the savepoints, and a failed commit.
-        for ($cause = $e; null !== $cause; $cause = $cause->getPrevious()) {
-            // DBAL does not know the lock timeout of PostgreSQL as retryable.
-            if ($cause instanceof RetryableException || ($cause instanceof DriverException && '55P03' === $cause->getSQLState())) {
-                return new ServiceUnavailableHttpException(1, self::CHANGED, $e);
-            }
-        }
-
-        return $e;
+        // DBAL does not know the lock timeout of PostgreSQL as retryable.
+        return $e instanceof RetryableException || ($e instanceof DriverException && '55P03' === $e->getSQLState())
+            ? new ServiceUnavailableHttpException(1, self::CHANGED, $e)
+            : $e;
     }
 
     /**
@@ -563,15 +584,18 @@ class TwoFactorService
             ->setParameter('id', $twoFactor->getId())
             ->getQuery()
             ->getArrayResult()[0] ?? null;
-        if (null === $stored || self::isAsRead($twoFactor, $stored)) {
-            return null === $stored ? null : $twoFactor;
+        if (null === $stored) {
+            return null;
         }
+        $metadata = $this->em->getClassMetadata(TwoFactor::class);
         $copy = clone $twoFactor;
+        $same = self::isAsRead($twoFactor, $stored);
         foreach ($stored as $field => $value) {
-            $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($copy, $field, $value);
+            $same = $same && (!\in_array($field, ['sealedRecoveryCodes', 'lastUsedStep'], true) || $metadata->getFieldValue($twoFactor, $field) === $value);
+            $metadata->setFieldValue($copy, $field, $value);
         }
 
-        return $copy;
+        return $same ? $twoFactor : $copy;
     }
 
     public function pendingFor(int|string|null $userId): ?TwoFactor

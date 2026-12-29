@@ -137,7 +137,6 @@ final class TwoFactorServiceTest extends TestCase
         $builder->method('setParameter')->willReturnSelf();
         $builder->method('getQuery')->willReturn($query);
         $connection = $this->createMock(Connection::class);
-        $connection->method('transactional')->willReturnCallback(static fn (callable $func): mixed => $func($connection));
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('createQueryBuilder')->willReturn($builder);
         $em->method('getConnection')->willReturn($connection);

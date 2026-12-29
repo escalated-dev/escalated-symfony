@@ -148,7 +148,6 @@ class StringUserKeyTest extends TestCase
         $connection->expects($this->once())->method('insert')
             ->with('escalated_two_factors', ['user_id' => self::UUID], ['user_id' => UserIdType::NAME]);
         $connection->method('getDatabasePlatform')->willReturn(new \Doctrine\DBAL\Platforms\PostgreSQLPlatform());
-        $connection->method('transactional')->willReturnCallback(static fn (\Closure $do): mixed => $do($connection));
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->with(TwoFactor::class)->willReturn($repository);
         $em->method('getClassMetadata')->willReturn($metadata);

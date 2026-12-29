@@ -1148,7 +1148,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $error = self::driverError('database is locked');
         $connection = $this->createMock(Connection::class);
         $connection->method('getDatabasePlatform')->willReturn(new SQLitePlatform());
-        $connection->method('transactional')->willReturnCallback(static fn (\Closure $do): mixed => $do($connection));
+        $connection->method('getTransactionNestingLevel')->willReturn(0);
         $refuse = static fn (string $sql): int => str_contains($sql, $table) ? throw new LockWaitTimeoutException($error, null) : 0;
         $connection->method('executeStatement')->willReturnCallback($refuse);
         $connection->method('insert')->willReturnCallback($refuse);
@@ -1157,6 +1157,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $em->method('getConfiguration')->willReturn($real->getConfiguration());
         $em->method('getClassMetadata')->willReturnCallback($real->getClassMetadata(...));
         $em->method('getRepository')->willReturnCallback($real->getRepository(...));
+        $em->method('getUnitOfWork')->willReturn($this->createMock(UnitOfWork::class));
 
         $this->expectException(ServiceUnavailableHttpException::class);
         $do(new TwoFactorService($em, new SecretSealer('test')), $enrolment, (int) $this->admin->getId());
@@ -1253,6 +1254,38 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertFalse($this->service()->useRecoveryCode($changed, $this->codes[0]));
         static::entityManager()->flush();
         self::assertSame((int) $this->admin->getId(), (int) static::entityManager()->getConnection()->fetchOne('SELECT user_id FROM escalated_two_factors'), 'the change of the host is still saved');
+    }
+
+    /** The new setup is in the same row, and nobody has entered a code of it. */
+    public function testAnUnsavedChangeOfASetupDoesNotReachTheNextOne(): void
+    {
+        $this->boot();
+        $id = (int) $this->agent->getId();
+        $this->service()->begin($id);
+        $this->service()->pendingFor($id)?->setIsEnabled(true)->setUserId((int) $this->admin->getId());
+
+        $this->service()->begin($id);
+        static::entityManager()->flush();
+
+        self::assertNotNull($this->service()->pendingFor($id));
+        self::assertNull($this->service()->enrolmentFor((int) $this->admin->getId()));
+    }
+
+    public function testRecoveryCodesAreReadAsStored(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $id = (int) $this->agent->getId();
+        $first = $this->service()->confirmedFor($id);
+        self::assertNotNull($first);
+        $em = static::entityManager();
+        $sealer = static::getContainer()->get(SecretSealer::class);
+        \assert($sealer instanceof SecretSealer);
+        $other = new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration(), $em->getEventManager()), $sealer);
+        self::assertTrue($other->useRecoveryCode($other->confirmedFor($id) ?? throw new \LogicException('No enrolment.'), $this->codes[0]));
+
+        self::assertCount(7, $this->service()->recoveryCodesOf($this->service()->confirmedFor($id) ?? throw new \LogicException('No enrolment.')));
+        self::assertCount(8, $this->service()->recoveryCodesOf($first), 'the one read before');
     }
 
     /** InnoDB ends the whole transaction on a deadlock, so the savepoint of the service is gone. */

@@ -1171,17 +1171,46 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** A collation can take `AgentA` and `agenta` for one user. */
-    public function testASetupOfAUserWithASimilarKeyIsNotReplaced(): void
+    public function testASetupOfAUserWithASimilarKeyIsNotFound(): void
     {
         $setup = (new TwoFactor())->setUserId('AgentA')->setMethod('totp')->setSealedSecret('kept')->setSealedRecoveryCodes('kept');
         $repository = $this->createMock(EntityRepository::class);
         $repository->method('findOneBy')->willReturn($setup);
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->willReturn($repository);
-        $em->expects(self::never())->method('getConnection');
+        $service = new TwoFactorService($em, new SecretSealer('test'));
 
-        $this->expectException(\DomainException::class);
-        (new TwoFactorService($em, new SecretSealer('test')))->begin('agenta');
+        self::assertSame($setup, $service->enrolmentFor('AgentA'));
+        self::assertNull($service->enrolmentFor('agenta'), 'it could be replaced or removed');
+        $setup->setIsEnabled(true);
+        self::assertSame($setup, $service->enrolmentFor('agenta'), 'without one no code would be asked for');
+    }
+
+    /** On PostgreSQL a failed statement ends the transaction, unless a savepoint is restored. */
+    public function testARefusedSetupLeavesTheTransactionOfTheHostUsable(): void
+    {
+        $this->boot();
+        $connection = static::entityManager()->getConnection();
+        if (!$connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            self::markTestSkipped('PostgreSQL only.');
+        }
+        $id = (int) $this->agent->getId();
+        $other = DriverManager::getConnection($connection->getParams(), $connection->getConfiguration());
+        $other->beginTransaction();
+        $other->executeStatement("INSERT INTO escalated_two_factors (user_id, method, is_enabled, created_at, updated_at) VALUES ({$id}, 'totp', false, now(), now())");
+        $connection->executeStatement("SET lock_timeout = '100ms'");
+        $connection->beginTransaction();
+
+        try {
+            $this->service()->begin($id);
+            self::fail('The setup was stored.');
+        } catch (ServiceUnavailableHttpException) {
+            self::assertSame(1, (int) $connection->fetchOne('SELECT 1'));
+        } finally {
+            $this->rollBack();
+            $other->rollBack();
+            $other->close();
+        }
     }
 
     /** `lock_timeout` ends the wait for a row that another transaction holds. */

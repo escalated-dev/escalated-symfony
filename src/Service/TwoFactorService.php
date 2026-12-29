@@ -106,11 +106,6 @@ class TwoFactorService
             throw new \DomainException('Two-factor authentication is already enabled.');
         }
 
-        if (null !== $twoFactor && (string) $twoFactor->getUserId() !== (string) $userId) {
-            // The collation of the column ignores the difference; the setup is of someone else.
-            throw new \DomainException('Another user with a similar key has a two-factor setup.');
-        }
-
         $secret = $this->generateSecret();
         $codes = $this->generateRecoveryCodes();
         $sealedSecret = $this->sealer->seal($secret, self::SECRET_CONTEXT);
@@ -168,8 +163,12 @@ class TwoFactorService
         $connection->createSavepoint('escalated_two_factor');
         try {
             $connection->insert($this->table(TwoFactor::class), $values, $types);
-        } catch (UniqueConstraintViolationException $e) {
-            $connection->rollbackSavepoint('escalated_two_factor');
+        } catch (DriverException $e) {
+            try {
+                $connection->rollbackSavepoint('escalated_two_factor');
+            } catch (DriverException) {
+                // A deadlock on MySQL has ended the transaction, and the savepoint with it.
+            }
 
             throw $e;
         }
@@ -395,10 +394,16 @@ class TwoFactorService
         return $add() ? null : max(1, (int) $resetAt() - $now);
     }
 
-    /** The user's enrolment, confirmed or pending; one at most. */
+    /**
+     * The user's enrolment, confirmed or pending; one at most. The collation of
+     * the column may take `AgentA` for `agenta`: an unfinished setup, which can
+     * be replaced and removed without a code, must be of exactly this user.
+     */
     public function enrolmentFor(int|string $userId): ?TwoFactor
     {
-        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId]);
+        $twoFactor = $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId]);
+
+        return true === $twoFactor?->isConfirmed() || (string) $twoFactor?->getUserId() === (string) $userId ? $twoFactor : null;
     }
 
     /**
@@ -504,7 +509,9 @@ class TwoFactorService
             return null;
         }
 
-        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => false]);
+        $twoFactor = $this->enrolmentFor($userId);
+
+        return true === $twoFactor?->isConfirmed() ? null : $twoFactor;
     }
 
     /** Whether the code is valid for the secret right now (no replay check). */

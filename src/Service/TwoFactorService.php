@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -280,7 +281,12 @@ class TwoFactorService
         }
         $another = DriverManager::getConnection($params, $connection->getConfiguration());
         $another->setAutoCommit(true);
-        if ($connection->getDatabasePlatform() instanceof SQLitePlatform) {
+        $platform = $connection->getDatabasePlatform();
+        if ($platform instanceof AbstractMySQLPlatform) {
+            // The host's driver options may turn it off, which DBAL does not see.
+            $another->executeStatement('SET autocommit = 1');
+        }
+        if ($platform instanceof SQLitePlatform) {
             // The open transaction may hold the lock this waits for, by default for a minute.
             $another->executeStatement('PRAGMA busy_timeout = 1000');
         }
@@ -299,18 +305,18 @@ class TwoFactorService
             return null;
         }
 
-        $resetAt = $connection->fetchOne("SELECT reset_at FROM {$table} WHERE user_key = ?", [$userKey]);
-        if (false !== $resetAt) {
-            return max(1, (int) $resetAt - $now);
-        }
-        try {
-            $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW]);
+        $resetAt = static fn (): mixed => $connection->fetchOne("SELECT reset_at FROM {$table} WHERE user_key = ?", [$userKey]);
+        if (false === $resetAt()) {
+            try {
+                $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW]);
 
-            return null;
-        } catch (UniqueConstraintViolationException) {
-            // Another first attempt was stored at the same moment.
-            return $add() ? null : self::ATTEMPT_WINDOW;
+                return null;
+            } catch (UniqueConstraintViolationException) {
+            }
         }
+
+        // Again, as another first attempt may have been stored since.
+        return $add() ? null : max(1, (int) $resetAt() - $now);
     }
 
     /** The user's enrolment, confirmed or pending; one at most. */

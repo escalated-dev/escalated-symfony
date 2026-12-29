@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
+use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManager;
@@ -982,6 +985,44 @@ final class TwoFactorTest extends EscalatedWebTestCase
         yield ['READ COMMITTED'];
         yield ['REPEATABLE READ'];
         yield ['SERIALIZABLE'];
+    }
+
+    /** Of two first attempts, the second may find the row that the first has just stored. */
+    public function testAFirstAttemptStoredMeanwhileIsNotTakenForTheLimit(): void
+    {
+        $this->boot();
+        $real = static::entityManager()->getConnection();
+        $raced = false;
+        $connection = $this->createMock(Connection::class);
+        $connection->method('executeStatement')->willReturnCallback(static fn (string $sql, array $params = []): int => (int) $real->executeStatement($sql, $params));
+        $connection->method('fetchOne')->willReturnCallback(static function (string $sql, array $params = []) use ($real, &$raced): mixed {
+            if (!$raced) {
+                $raced = true;
+                $real->insert('escalated_two_factor_attempts', ['user_key' => $params[0], 'attempts' => 1, 'reset_at' => time() + 60]);
+            }
+
+            return $real->fetchOne($sql, $params);
+        });
+
+        self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $connection, 'raced'));
+        self::assertSame(2, (int) $real->fetchOne("SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = 'raced'"));
+    }
+
+    public function testTheOwnConnectionCommitsWhenTheDriverOptionsTurnThatOff(): void
+    {
+        $this->boot();
+        $real = static::entityManager()->getConnection();
+        if (!$real->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
+            self::markTestSkipped('A MySQL option.');
+        }
+        $params = $real->getParams();
+        $params['driverOptions'][\PDO::ATTR_AUTOCOMMIT] = false;
+        $host = DriverManager::getConnection($params, $real->getConfiguration());
+
+        $own = (new \ReflectionMethod(TwoFactorService::class, 'another'))->invoke(null, $host);
+        self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $own, 'committed'));
+        $own->close();
+        self::assertSame(1, (int) $real->fetchOne("SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = 'committed'"));
     }
 
     public static function mixes(): iterable

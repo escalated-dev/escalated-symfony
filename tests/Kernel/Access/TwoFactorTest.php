@@ -1005,10 +1005,68 @@ final class TwoFactorTest extends EscalatedWebTestCase
         });
 
         self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $connection, 'raced'));
-        self::assertSame(2, (int) $real->fetchOne("SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = 'raced'"));
+        self::assertSame(2, (int) $real->fetchOne('SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = ?', [hash('sha256', 'raced')]));
     }
 
-    public function testTheOwnConnectionCommitsWhenTheDriverOptionsTurnThatOff(): void
+    /** Whatever the collation: MySQL's default one takes the two for the same. */
+    public function testUserKeysThatDifferInCaseAreCountedApart(): void
+    {
+        $this->boot();
+        $count = new \ReflectionMethod(TwoFactorService::class, 'count');
+        $connection = static::entityManager()->getConnection();
+        for ($i = 0; $i < 5; ++$i) {
+            self::assertNull($count->invoke($this->service(), $connection, 'AgentA'));
+        }
+
+        self::assertNotNull($count->invoke($this->service(), $connection, 'AgentA'));
+        self::assertNull($count->invoke($this->service(), $connection, 'agenta'));
+    }
+
+    /** With a write-ahead log the count itself would succeed, and the check after it fail. */
+    #[DataProvider('codeRoutes')]
+    public function testOnSqliteACodeIsRefusedInATransactionOfTheHost(string $route): void
+    {
+        $this->boot();
+        if (!$this->onSqlite()) {
+            self::markTestSkipped('SQLite only.');
+        }
+        static::entityManager()->getConnection()->executeQuery('PRAGMA journal_mode = WAL')->fetchOne();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        if (self::CHALLENGE !== $route) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+            self::assertResponseRedirects(self::DASHBOARD);
+        }
+        $attempts = $this->storedAttempts();
+        $this->beginBeforeTheController();
+
+        $this->client->request('POST', $route, ['recovery_code' => $this->codes[1]]);
+
+        self::assertResponseStatusCodeSame(503);
+        $this->rollBack();
+        self::assertSame($attempts, $this->storedAttempts());
+    }
+
+    /** On PostgreSQL a write that changes nothing still fails a second request under REPEATABLE READ. */
+    public function testARefusedCodeDoesNotWriteTheEnrolment(): void
+    {
+        $this->boot();
+        if (!static::entityManager()->getConnection()->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            self::markTestSkipped('PostgreSQL only.');
+        }
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $row = static fn (): mixed => static::entityManager()->getConnection()->fetchOne('SELECT ctid::text FROM escalated_two_factors');
+        $before = $row();
+
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'AAAAAAAA-AAAAAAAA']);
+
+        self::assertSame(1, $this->storedAttempts());
+        self::assertSame($before, $row());
+    }
+
+    /** No transaction of DBAL is open there, but nothing is committed either. */
+    public function testAnAttemptIsCommittedWhenTheDriverOptionsTurnThatOff(): void
     {
         $this->boot();
         $real = static::entityManager()->getConnection();
@@ -1019,10 +1077,18 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $params['driverOptions'][\PDO::ATTR_AUTOCOMMIT] = false;
         $host = DriverManager::getConnection($params, $real->getConfiguration());
 
-        $own = (new \ReflectionMethod(TwoFactorService::class, 'another'))->invoke(null, $host);
-        self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $own, 'committed'));
-        $own->close();
-        self::assertSame(1, (int) $real->fetchOne("SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = 'committed'"));
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $em = static::entityManager();
+        $service = new TwoFactorService(new EntityManager($host, $em->getConfiguration(), $em->getEventManager()), new SecretSealer('test'));
+
+        self::assertNull($service->countAttempt($enrolment));
+        $host->beginTransaction();
+        self::assertNull($service->countAttempt($enrolment));
+        $host->rollBack();
+        $host->close();
+        self::assertSame(2, $this->storedAttempts());
     }
 
     public static function mixes(): iterable

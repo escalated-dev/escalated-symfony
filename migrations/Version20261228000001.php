@@ -30,7 +30,7 @@ final class Version20261228000001 extends PrefixedMigration
         $table->addUniqueIndex(['user_id'], 'uniq_two_factor_user');
 
         $attempts = $schema->createTable($this->table('two_factor_attempts'));
-        $attempts->addColumn('user_key', 'string', ['length' => 255]);
+        $attempts->addColumn('user_key', 'string', ['length' => 64]);
         $attempts->addColumn('attempts', 'integer');
         $attempts->addColumn('reset_at', 'bigint');
         $attempts->setPrimaryKey(['user_key']);

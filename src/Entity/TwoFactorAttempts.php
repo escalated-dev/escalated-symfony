@@ -16,9 +16,9 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Table(name: 'escalated_two_factor_attempts')]
 class TwoFactorAttempts
 {
-    /** The user's key as a string: as an integer, SQLite would number the rows itself. */
+    /** SHA-256 of the user's key: the same in every collation, and any key fits. */
     #[ORM\Id]
-    #[ORM\Column(name: 'user_key', type: Types::STRING, length: 255)]
+    #[ORM\Column(name: 'user_key', type: Types::STRING, length: 64)]
     public string $userKey = '';
 
     #[ORM\Column(name: 'attempts', type: Types::INTEGER)]

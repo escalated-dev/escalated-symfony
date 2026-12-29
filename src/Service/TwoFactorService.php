@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Service;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
@@ -245,21 +246,25 @@ class TwoFactorService
 
     /**
      * Count an attempt to enter a code of this confirmed enrolment: null, or
-     * the seconds to wait when there are none left. While the host has a
-     * transaction open, on a connection of its own, so that a rollback does
-     * not undo the count.
+     * the seconds to wait when there are none left. When the host's connection
+     * does not commit it at once, on a connection of its own, so that a
+     * rollback does not undo the count.
      *
      * @throws ServiceUnavailableHttpException when that connection cannot count
      */
     public function countAttempt(TwoFactor $confirmed): ?int
     {
         $connection = $this->em->getConnection();
-        if (!$connection->isTransactionActive()) {
+        if (self::commitsAtOnce($connection)) {
             return $this->count($connection, (string) $confirmed->getUserId());
         }
 
         $own = null;
         try {
+            if ($connection->getDatabasePlatform() instanceof SQLitePlatform) {
+                // It has one writer: either the count or the open transaction would fail.
+                throw new \LogicException('SQLite cannot write next to an open transaction.');
+            }
             $own = self::another($connection);
 
             return $this->count($own, (string) $confirmed->getUserId());
@@ -268,6 +273,22 @@ class TwoFactorService
         } finally {
             $own?->close();
         }
+    }
+
+    private static function commitsAtOnce(Connection $connection): bool
+    {
+        if ($connection->isTransactionActive()) {
+            return false;
+        }
+        if (!$connection->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
+            return true;
+        }
+        if ($connection instanceof PrimaryReadReplicaConnection) {
+            $connection->ensureConnectedToPrimary();
+        }
+
+        // The driver options may turn it off, which DBAL does not see.
+        return 1 === (int) $connection->fetchOne('SELECT @@autocommit');
     }
 
     /** A new connection to the same database, which commits each statement. */
@@ -281,14 +302,8 @@ class TwoFactorService
         }
         $another = DriverManager::getConnection($params, $connection->getConfiguration());
         $another->setAutoCommit(true);
-        $platform = $connection->getDatabasePlatform();
-        if ($platform instanceof AbstractMySQLPlatform) {
-            // The host's driver options may turn it off, which DBAL does not see.
+        if ($connection->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
             $another->executeStatement('SET autocommit = 1');
-        }
-        if ($platform instanceof SQLitePlatform) {
-            // The open transaction may hold the lock this waits for, by default for a minute.
-            $another->executeStatement('PRAGMA busy_timeout = 1000');
         }
 
         return $another;
@@ -298,6 +313,8 @@ class TwoFactorService
     private function count(Connection $connection, string $userKey): ?int
     {
         $table = $this->table(TwoFactorAttempts::class);
+        // Hashed, as the collation of the table may not tell `a` from `A`.
+        $userKey = hash('sha256', $userKey);
         $now = time();
         $connection->executeStatement("UPDATE {$table} SET attempts = 0, reset_at = ? WHERE user_key = ? AND reset_at <= ?", [$now + self::ATTEMPT_WINDOW, $userKey, $now]);
         $add = static fn (): bool => 1 === $connection->executeStatement("UPDATE {$table} SET attempts = attempts + 1 WHERE user_key = ? AND attempts < ?", [$userKey, self::ATTEMPTS]);
@@ -329,20 +346,22 @@ class TwoFactorService
      * The fields of the row as it is now, held until the transaction ends;
      * null when it is gone. An array, so an entity the host has changed is not
      * overwritten. SQLite has no row locks, and there a transaction that reads
-     * first fails instead of waiting, so a write that changes nothing comes
-     * first.
+     * first fails instead of waiting, so there a write that changes nothing
+     * comes first.
      *
      * @return array<string, mixed>|null
      */
     private function locked(?int $id): ?array
     {
-        $this->em->createQueryBuilder()
-            ->update(TwoFactor::class, 't')
-            ->set('t.userId', 't.userId')
-            ->where('t.id = :id')
-            ->setParameter('id', $id)
-            ->getQuery()
-            ->execute();
+        if ($this->em->getConnection()->getDatabasePlatform() instanceof SQLitePlatform) {
+            $this->em->createQueryBuilder()
+                ->update(TwoFactor::class, 't')
+                ->set('t.userId', 't.userId')
+                ->where('t.id = :id')
+                ->setParameter('id', $id)
+                ->getQuery()
+                ->execute();
+        }
 
         return $this->em->createQueryBuilder()
             ->select('t')

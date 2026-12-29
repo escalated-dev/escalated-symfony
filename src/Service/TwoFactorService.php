@@ -488,7 +488,7 @@ class TwoFactorService
         }
 
         // Again, as another first attempt may have been stored since.
-        return $add() ? null : max(1, (int) $resetAt() - $now);
+        return $add() ? null : max(1, (int) $resetAt() - time());
     }
 
     /**
@@ -656,9 +656,12 @@ class TwoFactorService
             return null;
         }
         $copy = clone $twoFactor;
-        $same = self::isAsRead($twoFactor, $stored);
+        // DBAL 3 reads the step, a BIGINT, as a string.
+        $step = null === $stored['lastUsedStep'] ? null : (int) $stored['lastUsedStep'];
+        $same = self::isAsRead($twoFactor, $stored)
+            && $twoFactor->getLastUsedStep() === $step
+            && $twoFactor->getSealedRecoveryCodes() === $stored['sealedRecoveryCodes'];
         foreach ($stored as $field => $value) {
-            $same = $same && (!\in_array($field, ['sealedRecoveryCodes', 'lastUsedStep'], true) || $metadata->getFieldValue($twoFactor, $field) === $value);
             $metadata->setFieldValue($copy, $field, $value);
         }
 

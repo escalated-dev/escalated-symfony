@@ -1559,6 +1559,21 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNull($this->service()->enrolmentFor((int) $this->admin->getId()));
     }
 
+    /** DBAL 3 reads a BIGINT as a string, and the service stores the step as an integer. */
+    public function testAStepReadAsAStringIsNotTakenForAChange(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $em = static::entityManager();
+        $em->getConnection()->executeStatement('UPDATE escalated_two_factors SET last_used_step = 5');
+        $em->clear();
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $em->getClassMetadata(TwoFactor::class)->setFieldValue($enrolment, 'lastUsedStep', '5');
+
+        self::assertSame($enrolment, $this->service()->confirmedFor((int) $this->agent->getId()));
+    }
+
     public function testRecoveryCodesAreReadAsStored(): void
     {
         $this->boot();

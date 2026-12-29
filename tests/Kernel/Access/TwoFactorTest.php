@@ -9,6 +9,7 @@ use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\LockWaitTimeoutException;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
@@ -1103,15 +1104,21 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNotNull($enrolment);
         $connection = static::entityManager()->getConnection();
         $postgres = $connection->getDatabasePlatform() instanceof PostgreSQLPlatform;
-        $tenant = 'escalated_tenant_test';
+        $tenant = 'escalated_test_'.bin2hex(random_bytes(6));
         $default = $postgres ? 'public' : (string) $connection->fetchOne('SELECT DATABASE()');
         $table = '.escalated_two_factor_attempts';
-        $connection->executeStatement("DROP SCHEMA IF EXISTS {$tenant}".($postgres ? ' CASCADE' : ''));
         $connection->executeStatement("CREATE SCHEMA {$tenant}");
         try {
             $connection->executeStatement("CREATE TABLE {$tenant}{$table} ".($postgres ? "(LIKE {$default}{$table} INCLUDING ALL)" : "LIKE {$default}{$table}"));
-            $connection->executeStatement($postgres ? "SET search_path = {$tenant}, public" : "USE {$tenant}");
+            $connection->executeStatement($postgres ? 'SET search_path = "$user", public' : "USE {$tenant}");
             $connection->beginTransaction();
+            if ($postgres) {
+                // "$user" is then this role, and not the one that signs in.
+                $connection->executeStatement("CREATE ROLE {$tenant}");
+                $connection->executeStatement("GRANT ALL ON SCHEMA {$tenant} TO {$tenant}");
+                $connection->executeStatement("GRANT {$tenant} TO CURRENT_USER");
+                $connection->executeStatement("SET LOCAL ROLE {$tenant}");
+            }
 
             self::assertNull($this->service()->countAttempt($enrolment));
 
@@ -1123,6 +1130,43 @@ final class TwoFactorTest extends EscalatedWebTestCase
             $connection->executeStatement($postgres ? 'SET search_path = public' : "USE {$default}");
             $connection->executeStatement("DROP SCHEMA {$tenant}".($postgres ? ' CASCADE' : ''));
         }
+    }
+
+    /** The database can refuse a write because of another request, for example while it holds the row. */
+    #[DataProvider('refusedWrites')]
+    public function testAWriteRefusedForAnotherRequestIsAnsweredWithTryAgain(string $table, \Closure $do): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $real = static::entityManager();
+        $error = new class('database is locked') extends \RuntimeException implements Driver\Exception {
+            public function getSQLState(): ?string
+            {
+                return null;
+            }
+        };
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDatabasePlatform')->willReturn(new SQLitePlatform());
+        $connection->method('transactional')->willReturnCallback(static fn (\Closure $do): mixed => $do($connection));
+        $refuse = static fn (string $sql): int => str_contains($sql, $table) ? throw new LockWaitTimeoutException($error, null) : 0;
+        $connection->method('executeStatement')->willReturnCallback($refuse);
+        $connection->method('insert')->willReturnCallback($refuse);
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('getConnection')->willReturn($connection);
+        $em->method('getConfiguration')->willReturn($real->getConfiguration());
+        $em->method('getClassMetadata')->willReturnCallback($real->getClassMetadata(...));
+        $em->method('getRepository')->willReturnCallback($real->getRepository(...));
+
+        $this->expectException(ServiceUnavailableHttpException::class);
+        $do(new TwoFactorService($em, new SecretSealer('test')), $enrolment, (int) $this->admin->getId());
+    }
+
+    public static function refusedWrites(): iterable
+    {
+        yield 'the count' => ['escalated_two_factor_attempts', static fn (TwoFactorService $service, TwoFactor $enrolment): ?int => $service->countAttempt($enrolment)];
+        yield 'a first setup' => ['escalated_two_factors', static fn (TwoFactorService $service, TwoFactor $enrolment, int $other): array => $service->begin($other)];
     }
 
     /** No transaction of DBAL is open there, but nothing is committed either. */

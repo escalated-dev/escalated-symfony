@@ -123,6 +123,8 @@ class TwoFactorService
             $this->insert((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret($sealedSecret)->setSealedRecoveryCodes($sealedCodes));
         } catch (UniqueConstraintViolationException $e) {
             throw new \DomainException('Another two-factor setup was started at the same moment.', 0, $e);
+        } catch (RetryableException $e) {
+            throw new ServiceUnavailableHttpException(1, self::CHANGED, $e);
         }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
@@ -272,13 +274,17 @@ class TwoFactorService
      * does not commit it at once, on a connection of its own, so that a
      * rollback does not undo the count.
      *
-     * @throws ServiceUnavailableHttpException when that connection cannot count
+     * @throws ServiceUnavailableHttpException when it cannot be counted
      */
     public function countAttempt(TwoFactor $confirmed): ?int
     {
         $connection = $this->em->getConnection();
         if (self::commitsAtOnce($connection)) {
-            return $this->count($connection, (string) $confirmed->getUserId());
+            try {
+                return $this->count($connection, (string) $confirmed->getUserId());
+            } catch (RetryableException $e) {
+                throw new ServiceUnavailableHttpException(1, 'The two-factor attempt could not be counted. Try again.', $e);
+            }
         }
 
         $own = null;
@@ -330,7 +336,9 @@ class TwoFactorService
             $another->executeStatement('SET autocommit = 1');
             $another->executeStatement('USE '.$platform->quoteSingleIdentifier((string) $connection->fetchOne('SELECT DATABASE()')));
         } elseif ($platform instanceof PostgreSQLPlatform) {
-            $another->executeStatement("SELECT set_config('search_path', ?, false)", [$connection->fetchOne("SELECT current_setting('search_path')")]);
+            // The schemas, not the setting: "$user" in it depends on the role.
+            $schemas = $connection->fetchOne("SELECT string_agg(quote_ident(s.name), ', ' ORDER BY s.position) FROM unnest(current_schemas(false)) WITH ORDINALITY AS s (name, position)");
+            $another->executeStatement("SELECT set_config('search_path', ?, false)", [(string) $schemas]);
         }
 
         return $another;

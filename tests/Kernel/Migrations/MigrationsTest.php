@@ -136,26 +136,47 @@ final class MigrationsTest extends EscalatedKernelTestCase
         $add(1, false);
     }
 
-    /** With text user keys, MySQL's default collation takes `AgentA` and `agenta` for one user. */
+    /** With text user keys, a collation can take `AgentA` and `agenta` for one user, as MySQL's default one does. */
     public function testMigratingRefusesToMergeEnrolmentsOfDifferentUsers(): void
     {
         $connection = self::getContainer()->get('doctrine.dbal.default_connection');
         \assert($connection instanceof \Doctrine\DBAL\Connection);
-        if (!$connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
-            self::markTestSkipped('MySQL only.');
-        }
+        $platform = $connection->getDatabasePlatform();
+        $collate = static function (bool $exact) use ($connection, $platform): void {
+            if ($platform instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+                $connection->executeStatement('ALTER TABLE escalated_two_factors MODIFY user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE '.($exact ? 'utf8mb4_bin' : 'utf8mb4_unicode_ci').' NOT NULL');
+            } elseif ($platform instanceof \Doctrine\DBAL\Platforms\PostgreSQLPlatform) {
+                $connection->executeStatement("CREATE COLLATION IF NOT EXISTS escalated_test_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
+                $connection->executeStatement('ALTER TABLE escalated_two_factors ALTER user_id TYPE VARCHAR(191) COLLATE '.($exact ? '"C"' : 'escalated_test_ci'));
+            } else {
+                // SQLite cannot change a column: copy the rows into a new table.
+                $sql = (string) $connection->fetchOne("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'escalated_two_factors'");
+                $indexes = $connection->fetchFirstColumn("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'escalated_two_factors' AND sql IS NOT NULL");
+                $connection->executeStatement('ALTER TABLE escalated_two_factors RENAME TO old_two_factors');
+                foreach ($connection->fetchFirstColumn("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'old_two_factors' AND sql IS NOT NULL") as $index) {
+                    $connection->executeStatement("DROP INDEX {$index}");
+                }
+                $connection->executeStatement((string) preg_replace('/\buser_id [A-Z]+(\(\d+\))?( COLLATE "?\w+"?)?/', 'user_id VARCHAR(191) COLLATE '.($exact ? 'BINARY' : 'NOCASE'), $sql, 1, $replaced));
+                self::assertSame(1, $replaced, $sql);
+                foreach ($indexes as $index) {
+                    $connection->executeStatement($index);
+                }
+                $connection->executeStatement('INSERT INTO escalated_two_factors SELECT * FROM old_two_factors');
+                $connection->executeStatement('DROP TABLE old_two_factors');
+            }
+        };
         $migrate = fn (string $version): int => $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true]);
         self::assertSame(0, $migrate('Escalated\Symfony\Migrations\Version20261214000002'));
-        $connection->executeStatement('ALTER TABLE escalated_two_factors MODIFY user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL');
+        $collate(false);
         foreach (['AgentA', 'agenta'] as $user) {
-            $connection->insert('escalated_two_factors', ['user_id' => $user, 'method' => 'totp', 'is_enabled' => 1, 'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00']);
+            $connection->insert('escalated_two_factors', ['user_id' => $user, 'method' => 'totp', 'is_enabled' => true, 'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00'], ['is_enabled' => 'boolean']);
         }
 
         self::assertNotSame(0, $migrate('latest'));
-        self::assertStringContainsString('utf8mb4_bin', $this->console->getDisplay());
+        self::assertStringContainsString('binary collation', $this->console->getDisplay());
         self::assertSame(2, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
 
-        $connection->executeStatement('ALTER TABLE escalated_two_factors MODIFY user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
+        $collate(true);
         self::assertSame(0, $migrate('latest'), $this->console->getDisplay());
         self::assertSame(2, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
     }

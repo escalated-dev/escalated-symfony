@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Migrations;
 
-use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\PrefixedMigration;
 
@@ -23,10 +23,11 @@ final class Version20261228000001 extends PrefixedMigration
     public function up(Schema $schema): void
     {
         $name = $this->table('two_factors');
+        $exact = $this->platform instanceof PostgreSQLPlatform ? 'CAST(user_id AS TEXT) COLLATE "C"' : 'HEX(user_id)';
         // Users whose keys only the collation takes for the same must not lose their enrolment.
         $this->abortIf(
-            $this->platform instanceof AbstractMySQLPlatform && 0 !== (int) $this->connection->fetchOne("SELECT COUNT(DISTINCT HEX(user_id)) - COUNT(DISTINCT user_id) FROM {$name}"),
-            "Some keys in {$name}.user_id differ only in a way its collation ignores, such as the case. Give the column a binary collation (utf8mb4_bin) and migrate again.",
+            0 !== (int) $this->connection->fetchOne("SELECT COUNT(DISTINCT {$exact}) - COUNT(DISTINCT user_id) FROM {$name}"),
+            "Some keys in {$name}.user_id differ only in a way its collation ignores, such as the case. Give the column a binary collation (utf8mb4_bin on MySQL, \"C\" on PostgreSQL, BINARY on SQLite) and migrate again.",
         );
 
         // Runs before the schema changes below. MySQL needs the inner derived table.

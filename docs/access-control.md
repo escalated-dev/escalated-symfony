@@ -137,7 +137,8 @@ With the switch on:
   checked. On SQLite it cannot work: leave the two-factor routes out of such a
   transaction. Open such a transaction through Doctrine: one started with a
   `BEGIN` statement or on the native connection is not noticed, and may be
-  committed early.
+  committed early. Behind a connection pooler, leave room for the second
+  connection of each simultaneous code check, or they wait for each other.
 - **One enrolment per user.** With text user keys (`ESCALATED_USER_KEY_TYPE`),
   give the user columns a binary collation (`utf8mb4_bin` on MySQL) when keys
   can differ only in case. Otherwise the database takes the two for one user:

@@ -1299,6 +1299,55 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertSame('host', static::entityManager()->getConnection()->fetchOne('SELECT method FROM escalated_two_factors'));
     }
 
+    /** The host cannot commit it, so the code would work again. */
+    public function testNoCodeIsAcceptedInATransactionThatCanOnlyBeRolledBack(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $connection = static::entityManager()->getConnection();
+        $connection->beginTransaction();
+        try {
+            $connection->setRollbackOnly();
+            $this->service()->useRecoveryCode($enrolment, $this->codes[0]);
+            self::fail('The code was accepted.');
+        } catch (ServiceUnavailableHttpException) {
+            self::assertCount(8, $this->service()->recoveryCodesOf($enrolment));
+        } finally {
+            $connection->rollBack();
+        }
+    }
+
+    /** Also when the check stores something before it returns an error. */
+    public function testARefusedRemovalUndoesTheCheck(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $em = static::entityManager();
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $enrolment->setLastUsedStep(123);
+
+        $errors = $this->service()->removeChecked($enrolment, function (TwoFactor $confirmed): array {
+            self::assertTrue($this->service()->useRecoveryCode($confirmed, $this->codes[0]));
+            $code = $this->code((string) $this->service()->secretOf($confirmed));
+            self::assertTrue($this->service()->verifyAndConsume($confirmed, $code));
+
+            return ['code' => 'Refused.'];
+        });
+
+        self::assertSame(['code' => 'Refused.'], $errors);
+        self::assertCount(8, $this->service()->recoveryCodesOf($enrolment));
+        self::assertSame(123, $enrolment->getLastUsedStep());
+        $em->flush();
+        $em->clear();
+        $stored = $this->enrolment($this->agent);
+        self::assertNotNull($stored);
+        self::assertCount(8, $this->service()->recoveryCodesOf($stored));
+        self::assertSame(123, $stored->getLastUsedStep(), 'the change of the host is still saved');
+    }
+
     /** Between the two reads of an enrolment that the entity manager already has. */
     public function testASetupReplacedWhileItIsReadIsStillFound(): void
     {

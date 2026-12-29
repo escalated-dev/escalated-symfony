@@ -195,6 +195,10 @@ class TwoFactorService
         try {
             $result = $do();
             if (null !== $savepoint) {
+                if ($connection->isRollbackOnly()) {
+                    // A success would be reported for a change that is never stored.
+                    throw new ServiceUnavailableHttpException(1, 'The open database transaction can only be rolled back.');
+                }
                 $connection->releaseSavepoint($savepoint);
 
                 return $result;
@@ -298,8 +302,10 @@ class TwoFactorService
     public function removeChecked(TwoFactor $twoFactor, callable $check): ?array
     {
         $before = clone $twoFactor;
+        $saved = $this->em->getUnitOfWork()->getOriginalEntityData($twoFactor);
+        $refused = null;
         try {
-            $errors = $this->transactional(function () use ($twoFactor, $check): ?array {
+            $errors = $this->transactional(function () use ($twoFactor, $check, &$refused): ?array {
                 $current = $this->locked($twoFactor->getId());
                 if (null === $current && null === $this->enrolmentFor($twoFactor->getUserId())) {
                     return null;
@@ -308,9 +314,10 @@ class TwoFactorService
                 if (null === $current || !self::isAsRead($twoFactor, $current)) {
                     return ['code' => self::CHANGED];
                 }
-                $errors = $current['isEnabled'] ? $check($twoFactor) : null;
-                if (null !== $errors) {
-                    return $errors;
+                $refused = $current['isEnabled'] ? $check($twoFactor) : null;
+                if (null !== $refused) {
+                    // Rolled back, with what `$check` may have stored.
+                    throw new \RuntimeException('The removal was refused.');
                 }
 
                 $this->delete($twoFactor);
@@ -318,16 +325,17 @@ class TwoFactorService
                 return null;
             });
         } catch (\Throwable $e) {
-            // The code `$check` accepted is not used up after all.
+            // A code that `$check` accepted is not used up after all. What the host changed stays pending.
             $metadata = $this->em->getClassMetadata(TwoFactor::class);
             foreach (['lastUsedStep', 'sealedRecoveryCodes', 'updatedAt'] as $field) {
                 $value = $metadata->getFieldValue($before, $field);
                 if ($value !== $metadata->getFieldValue($twoFactor, $field)) {
-                    $this->setStored($twoFactor, [$field => $value]);
+                    $this->setStored($twoFactor, [$field => $saved[$field] ?? null]);
+                    $metadata->setFieldValue($twoFactor, $field, $value);
                 }
             }
 
-            throw $e;
+            return $refused ?? throw $e;
         }
         if (null === $errors) {
             $this->forget($twoFactor);

@@ -125,6 +125,7 @@ final class TwoFactorServiceTest extends TestCase
         $query->method('execute')->willReturn(1);
         $query->method('getArrayResult')->willReturnCallback(fn (): array => [[
             'isEnabled' => $this->stored?->isConfirmed(),
+            'userId' => $this->stored?->getUserId(),
             'sealedSecret' => $this->stored?->getSealedSecret(),
             'sealedRecoveryCodes' => $this->stored?->getSealedRecoveryCodes(),
             'lastUsedStep' => $this->stored?->getLastUsedStep(),

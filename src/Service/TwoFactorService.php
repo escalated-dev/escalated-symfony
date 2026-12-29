@@ -372,7 +372,8 @@ class TwoFactorService
             $connection->ensureConnectedToPrimary();
         }
 
-        // The driver options may turn it off, which DBAL does not see.
+        // The driver options may turn it off, which DBAL does not see. Nor can it begin a
+        // transaction after a read then, so no flush works, and no code is checked after the count.
         return 1 === (int) $connection->fetchOne('SELECT @@autocommit');
     }
 
@@ -478,7 +479,9 @@ class TwoFactorService
      */
     private static function isAsRead(TwoFactor $twoFactor, array $current): bool
     {
-        return $current['isEnabled'] === $twoFactor->isConfirmed() && $current['sealedSecret'] === $twoFactor->getSealedSecret();
+        return $current['isEnabled'] === $twoFactor->isConfirmed()
+            && $current['sealedSecret'] === $twoFactor->getSealedSecret()
+            && (string) $current['userId'] === (string) $twoFactor->getUserId();
     }
 
     /**

@@ -35,9 +35,17 @@ final class Version20261228000001 extends PrefixedMigration
         $this->addSql("DELETE FROM {$name} WHERE id NOT IN (SELECT keep_id FROM (SELECT COALESCE(MIN(CASE WHEN is_enabled THEN id END), MAX(id)) AS keep_id FROM {$name} GROUP BY {$exact}) kept)");
 
         $table = $schema->getTable($name);
-        $table->dropIndex('idx_two_factor_user');
-        $table->addUniqueIndex(['user_id'], 'uniq_two_factor_user');
+        // MySQL keeps the steps of a run that failed, so each may be done already.
+        if ($table->hasIndex('idx_two_factor_user')) {
+            $table->dropIndex('idx_two_factor_user');
+        }
+        if (!$table->hasIndex('uniq_two_factor_user')) {
+            $table->addUniqueIndex(['user_id'], 'uniq_two_factor_user');
+        }
 
+        if ($schema->hasTable($this->table('two_factor_attempts'))) {
+            return;
+        }
         $attempts = $schema->createTable($this->table('two_factor_attempts'));
         $attempts->addColumn('user_key', 'string', ['length' => 64]);
         $attempts->addColumn('attempts', 'integer');

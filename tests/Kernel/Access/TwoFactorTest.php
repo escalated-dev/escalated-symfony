@@ -1237,6 +1237,20 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNull($this->service()->pendingFor($id));
     }
 
+    /** The host may have changed the entity without saving it. */
+    public function testAnEnrolmentWithAnUnsavedOwnerIsReadAnew(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $id = (int) $this->agent->getId();
+        $changed = $this->service()->confirmedFor($id);
+        self::assertNotNull($changed);
+        $changed->setUserId((int) $this->admin->getId());
+
+        self::assertSame($id, $this->service()->confirmedFor($id)?->getUserId());
+        self::assertFalse($this->service()->useRecoveryCode($changed, $this->codes[0]));
+    }
+
     /** InnoDB ends the whole transaction on a deadlock, so the savepoint of the service is gone. */
     public function testADeadlockInATransactionOfTheHostIsAnsweredWithTryAgain(): void
     {

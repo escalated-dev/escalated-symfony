@@ -136,6 +136,20 @@ final class MigrationsTest extends EscalatedKernelTestCase
         $add(1, false);
     }
 
+    /** MySQL does not undo the steps before the one that failed, here for a setup stored meanwhile. */
+    public function testTheTwoFactorMigrationCanBeRunAgainAfterAFailure(): void
+    {
+        $migrate = fn (string $version): int => $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true]);
+        self::assertSame(0, $migrate('Escalated\Symfony\Migrations\Version20261214000002'));
+        $connection = self::getContainer()->get('doctrine.dbal.default_connection');
+        \assert($connection instanceof \Doctrine\DBAL\Connection);
+        $connection->executeStatement('CREATE TABLE escalated_two_factor_attempts (user_key VARCHAR(64) NOT NULL, attempts INT NOT NULL, reset_at BIGINT NOT NULL, PRIMARY KEY (user_key))');
+        $connection->executeStatement('DROP INDEX idx_two_factor_user'.($connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform ? ' ON escalated_two_factors' : ''));
+
+        self::assertSame(0, $migrate('latest'), $this->console->getDisplay());
+        self::assertSame(0, $this->console(['command' => 'doctrine:schema:validate']), $this->console->getDisplay());
+    }
+
     /** With text user keys, a collation can take `AgentA` and `agenta` for one user, as MySQL's default one does. */
     public function testMigratingRefusesToMergeEnrolmentsOfDifferentUsers(): void
     {

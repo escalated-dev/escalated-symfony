@@ -1145,14 +1145,14 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $tenant = 'escalated_test_'.bin2hex(random_bytes(6));
         $default = $postgres ? 'public' : (string) $connection->fetchOne('SELECT DATABASE()');
         $table = '.escalated_two_factor_attempts';
-        $connection->executeStatement("CREATE SCHEMA {$tenant}");
+        $this->administrate("CREATE SCHEMA {$tenant}");
         try {
             $connection->executeStatement("CREATE TABLE {$tenant}{$table} ".($postgres ? "(LIKE {$default}{$table} INCLUDING ALL)" : "LIKE {$default}{$table}"));
             $connection->executeStatement($postgres ? 'SET search_path = "$user", public' : "USE {$tenant}");
             $connection->beginTransaction();
             if ($postgres) {
                 // "$user" is then this role, and not the one that signs in.
-                $connection->executeStatement("CREATE ROLE {$tenant}");
+                $this->administrate("CREATE ROLE {$tenant}");
                 $connection->executeStatement("GRANT ALL ON SCHEMA {$tenant} TO {$tenant}");
                 $connection->executeStatement("GRANT {$tenant} TO CURRENT_USER");
                 $connection->executeStatement("SET LOCAL ROLE {$tenant}");
@@ -1419,6 +1419,27 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNotNull($stored);
         self::assertCount(8, $this->service()->recoveryCodesOf($stored));
         self::assertSame(123, $stored->getLastUsedStep());
+    }
+
+    /** An audit trigger, for example, must not record a change for each wrong code. */
+    public function testARefusedCodeDoesNotUpdateTheEnrolment(): void
+    {
+        $this->boot();
+        $connection = static::entityManager()->getConnection();
+        if (!$connection->getDatabasePlatform() instanceof SQLitePlatform) {
+            self::markTestSkipped('Only SQLite needs a write to lock.');
+        }
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $connection->executeStatement('CREATE TABLE test_audit (id INTEGER)');
+        $connection->executeStatement('CREATE TRIGGER test_audit_update AFTER UPDATE ON escalated_two_factors BEGIN INSERT INTO test_audit VALUES (NEW.id); END');
+
+        self::assertFalse($this->service()->useRecoveryCode($enrolment, 'wrong'));
+        self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM test_audit'));
+
+        self::assertTrue($this->service()->useRecoveryCode($enrolment, $this->codes[0]));
+        self::assertSame(1, (int) $connection->fetchOne('SELECT COUNT(*) FROM test_audit'));
     }
 
     /** The host cannot commit it, so the code would work again. */
@@ -1731,7 +1752,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
                 "GRANT USAGE ON SCHEMA {$tenant} TO {$tenant}" => "REVOKE USAGE ON SCHEMA {$tenant} FROM {$tenant}",
                 "GRANT ALL ON escalated_two_factor_attempts TO {$login}" => "REVOKE ALL ON escalated_two_factor_attempts FROM {$login}",
             ] as $make => $drop) {
-                $connection->executeStatement($make);
+                $this->administrate($make);
                 $made[] = $drop;
             }
             $connection->executeStatement("CREATE TABLE {$tenant}.escalated_two_factor_attempts (LIKE public.escalated_two_factor_attempts INCLUDING ALL)");
@@ -2257,6 +2278,20 @@ final class TwoFactorTest extends EscalatedWebTestCase
             }
         };
         static::entityManager()->getEventManager()->addEventListener('postLoad', $listener);
+    }
+
+    /** Needs more than the rights on the test database: skipped without them, except in CI. */
+    private function administrate(string $sql): void
+    {
+        try {
+            static::entityManager()->getConnection()->executeStatement($sql);
+        } catch (DriverException $e) {
+            // 42501 on PostgreSQL; on MySQL access denied to a database, a command or a privilege.
+            if (false !== getenv('CI') || ('42501' !== $e->getSQLState() && !\in_array($e->getCode(), [1044, 1142, 1227], true))) {
+                throw $e;
+            }
+            self::markTestSkipped('The database user may not run: '.$sql);
+        }
     }
 
     /** A row that refers to each enrolment stops its delete. */

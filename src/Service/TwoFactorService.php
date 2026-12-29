@@ -507,8 +507,8 @@ class TwoFactorService
      * The fields of the row as it is now, held until the transaction ends;
      * null when it is gone. An array, so an entity the host has changed is not
      * overwritten. SQLite has no row locks, and there a transaction that reads
-     * first fails instead of waiting, so there a write that changes nothing
-     * comes first.
+     * first fails instead of waiting, so there a write to no row comes first,
+     * which triggers of the host do not see.
      *
      * @return array<string, mixed>|null
      */
@@ -518,8 +518,7 @@ class TwoFactorService
             $this->em->createQueryBuilder()
                 ->update(TwoFactor::class, 't')
                 ->set('t.userId', 't.userId')
-                ->where('t.id = :id')
-                ->setParameter('id', $id)
+                ->where('1 = 0')
                 ->getQuery()
                 ->execute();
         }

@@ -1256,7 +1256,59 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertSame((int) $this->admin->getId(), (int) static::entityManager()->getConnection()->fetchOne('SELECT user_id FROM escalated_two_factors'), 'the change of the host is still saved');
     }
 
-    /** The new setup is in the same row, and nobody has entered a code of it. */
+    /** Another request may have read the earlier setup, and save a change of it later. */
+    public function testALateChangeOfASetupDoesNotReachTheNextOne(): void
+    {
+        $this->boot();
+        $em = static::entityManager();
+        $id = (int) $this->agent->getId();
+        $this->service()->begin($id);
+        $this->service()->pendingFor($id)?->setIsEnabled(true);
+        $sealer = static::getContainer()->get(SecretSealer::class);
+        \assert($sealer instanceof SecretSealer);
+        (new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration(), $em->getEventManager()), $sealer))->begin($id);
+
+        $em->flush();
+
+        self::assertNotNull($this->service()->pendingFor($id));
+        self::assertNull($this->service()->confirmedFor($id));
+    }
+
+    public function testARemovedEnrolmentIsForgottenWhenItHadChanged(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $em = static::entityManager();
+        $managed = $this->enrolment($this->agent);
+        $key = $managed?->getId();
+        $em->getConnection()->executeStatement('UPDATE escalated_two_factors SET last_used_step = 1');
+        $read = $this->service()->confirmedFor((int) $this->agent->getId());
+        self::assertNotNull($read);
+        self::assertNotSame($managed, $read);
+
+        self::assertNull($this->service()->removeChecked($read, static fn (): ?array => null));
+        self::assertNull($em->find(TwoFactor::class, $key));
+    }
+
+    public function testNoCodeIsCheckedWhenTheAttemptsCannotBeStored(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        static::entityManager()->getConnection()->executeStatement('ALTER TABLE escalated_two_factor_attempts RENAME TO missing_attempts');
+
+        try {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        } finally {
+            static::entityManager()->getConnection()->executeStatement('ALTER TABLE missing_attempts RENAME TO escalated_two_factor_attempts');
+        }
+
+        self::assertResponseStatusCodeSame(503);
+        self::assertTrue($this->client->getResponse()->headers->has('Retry-After'));
+        self::assertCount(8, $this->service()->recoveryCodesOf($this->enrolment($this->agent) ?? throw new \LogicException('No enrolment.')));
+    }
+
+    /** A flush saves what the host has changed, also after the new setup. */
     public function testAnUnsavedChangeOfASetupDoesNotReachTheNextOne(): void
     {
         $this->boot();

@@ -51,6 +51,9 @@ class TwoFactorService
     private readonly Google2FA $google2fa;
     private readonly bool $required;
 
+    /** Number of the last savepoint. */
+    private int $savepoints = 0;
+
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly SecretSealer $sealer,
@@ -108,28 +111,31 @@ class TwoFactorService
 
         $secret = $this->generateSecret();
         $codes = $this->generateRecoveryCodes();
-        $sealedSecret = $this->sealer->seal($secret, self::SECRET_CONTEXT);
-        $sealedCodes = $this->sealRecoveryCodes($codes);
-        if (null !== $twoFactor) {
-            // The row keeps its ID: an entity that took over the new secret could confirm it.
-            // Nor may a flush save what the host has changed in the earlier setup.
-            $managed = $this->em->getUnitOfWork()->tryGetById($twoFactor->getId(), TwoFactor::class);
-            if ($managed instanceof TwoFactor) {
-                $this->em->detach($managed);
-            }
-            if (!$this->useLocked(clone $twoFactor, static fn (): array => ['sealedSecret' => $sealedSecret, 'sealedRecoveryCodes' => $sealedCodes, 'lastUsedStep' => null])) {
-                throw new \DomainException('The two-factor setup was changed at the same moment.');
-            }
-
-            return ['secret' => $secret, 'recovery_codes' => $codes];
-        }
+        $setup = (new TwoFactor())
+            ->setUserId($userId)
+            ->setMethod('totp')
+            ->setSealedSecret($this->sealer->seal($secret, self::SECRET_CONTEXT))
+            ->setSealedRecoveryCodes($this->sealRecoveryCodes($codes));
 
         try {
-            $this->insert((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret($sealedSecret)->setSealedRecoveryCodes($sealedCodes));
+            $stored = $this->transactional(function () use ($twoFactor, $setup): bool {
+                if (null !== $twoFactor) {
+                    $current = $this->locked($twoFactor->getId());
+                    if (null === $current || !self::isAsRead($twoFactor, $current)) {
+                        return false;
+                    }
+                    // A new row, so that nothing read or changed before can reach the new setup.
+                    $this->delete($twoFactor);
+                }
+                $this->insert($setup);
+
+                return true;
+            });
         } catch (UniqueConstraintViolationException $e) {
             throw new \DomainException('Another two-factor setup was started at the same moment.', 0, $e);
-        } catch (DriverException $e) {
-            throw self::tryAgain($e);
+        }
+        if (!$stored) {
+            throw new \DomainException('The two-factor setup was changed at the same moment.');
         }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
@@ -137,8 +143,6 @@ class TwoFactorService
 
     /**
      * Store a new row without the entity manager, which a failed flush closes.
-     * In a transaction of the host it has a savepoint: on PostgreSQL a refused
-     * row would end that transaction.
      */
     private function insert(TwoFactor $twoFactor): void
     {
@@ -157,29 +161,13 @@ class TwoFactorService
             $types[$column] = $metadata->getTypeOfField($field);
         }
 
-        $connection = $this->em->getConnection();
-        if (!$connection->isTransactionActive()) {
-            // A transaction, as the driver options may turn off the commit of a single statement.
-            $this->transactional(fn (): int => (int) $connection->insert($this->table(TwoFactor::class), $values, $types));
-
-            return;
-        }
-        $connection->createSavepoint('escalated_two_factor');
-        try {
-            $connection->insert($this->table(TwoFactor::class), $values, $types);
-        } catch (DriverException $e) {
-            try {
-                $connection->rollbackSavepoint('escalated_two_factor');
-            } catch (DriverException) {
-                // A deadlock on MySQL has ended the transaction, and the savepoint with it.
-            }
-
-            throw $e;
-        }
-        $connection->releaseSavepoint('escalated_two_factor');
+        $this->em->getConnection()->insert($this->table(TwoFactor::class), $values, $types);
     }
 
     /**
+     * All or nothing. In a transaction of the host a savepoint, whatever DBAL
+     * does with nested ones, so that an error leaves that transaction usable.
+     *
      * @template T
      *
      * @param callable(): T $do
@@ -192,17 +180,23 @@ class TwoFactorService
     private function transactional(callable $do): mixed
     {
         $connection = $this->em->getConnection();
-        $level = $connection->getTransactionNestingLevel();
+        // MySQL has one savepoint per name.
+        $savepoint = $connection->isTransactionActive() ? 'escalated_two_factor_'.++$this->savepoints : null;
         try {
-            $connection->beginTransaction();
+            null === $savepoint ? $connection->beginTransaction() : $connection->createSavepoint($savepoint);
         } catch (\Throwable $e) {
             throw self::tryAgain($e);
         }
 
-        $done = false;
+        $committing = false;
         try {
             $result = $do();
-            $done = true;
+            if (null !== $savepoint) {
+                $connection->releaseSavepoint($savepoint);
+
+                return $result;
+            }
+            $committing = true;
             // Not Connection::transactional(): that of DBAL 3 ignores a commit that returns false.
             if (false === $connection->commit()) {
                 throw new \RuntimeException('The transaction was not committed.');
@@ -210,42 +204,38 @@ class TwoFactorService
 
             return $result;
         } catch (\Throwable $e) {
-            $this->rollBackTo($level);
+            try {
+                null === $savepoint ? self::rollBack($connection) : $connection->rollbackSavepoint($savepoint);
+            } catch (\Throwable) {
+                // A deadlock on MySQL has ended the transaction, and the savepoint with it.
+            }
 
             // SQLite refuses a commit while another connection is reading.
-            throw $done && $connection->getDatabasePlatform() instanceof SQLitePlatform ? new ServiceUnavailableHttpException(1, self::CHANGED, $e) : self::tryAgain($e);
+            throw $committing && $connection->getDatabasePlatform() instanceof SQLitePlatform ? new ServiceUnavailableHttpException(1, self::CHANGED, $e) : self::tryAgain($e);
         }
     }
 
-    /** End what transactional() has begun, and nothing of the host. */
-    private function rollBackTo(int $level): void
+    private static function rollBack(Connection $connection): void
     {
-        $connection = $this->em->getConnection();
         try {
-            if ($connection->getTransactionNestingLevel() > $level) {
+            if ($connection->isTransactionActive()) {
                 $connection->rollBack();
             }
         } catch (\Throwable) {
-            // A deadlock on MySQL has ended the transaction, and the savepoint with it.
+            // It had ended, or is ended below.
         }
-        if ($connection->isTransactionActive() || !$connection->getDatabasePlatform() instanceof SQLitePlatform) {
+        if (!$connection->getDatabasePlatform() instanceof SQLitePlatform) {
             return;
         }
 
         // SQLite keeps a transaction open that it could not commit, and DBAL takes it for ended.
         $native = $connection->getNativeConnection();
-        if ($native instanceof \PDO) {
-            // PDO keeps count of it too.
-            if ($native->inTransaction()) {
-                $native->rollBack();
-            }
-
-            return;
-        }
-        try {
+        if (!$native instanceof \PDO) {
+            // Fails when it had ended.
             $connection->executeStatement('ROLLBACK');
-        } catch (DriverException) {
-            // It had ended.
+        } elseif ($native->inTransaction()) {
+            // PDO keeps count of it too.
+            $native->rollBack();
         }
     }
 
@@ -319,22 +309,31 @@ class TwoFactorService
                 return $errors;
             }
 
-            // Before the delete: after a rollback it is read anew.
-            $this->em->detach($twoFactor);
-            $deleted = $this->em->createQueryBuilder()
-                ->delete(TwoFactor::class, 't')
-                ->where('t.id = :id')
-                ->andWhere('t.isEnabled = :enabled')
-                ->setParameter('id', $id)
-                ->setParameter('enabled', $current['isEnabled'], Types::BOOLEAN)
-                ->getQuery()
-                ->execute();
-            if (1 !== $deleted) {
-                throw new \RuntimeException('Two-factor authentication could not be disabled: the enrolment has changed.');
-            }
+            $this->delete($twoFactor);
 
             return null;
         });
+    }
+
+    /** Delete the row, which must be locked and as read. */
+    private function delete(TwoFactor $twoFactor): void
+    {
+        // Before the delete, as after a rollback it is read anew; the managed one may be another object.
+        $managed = $this->em->getUnitOfWork()->tryGetById($twoFactor->getId(), TwoFactor::class);
+        if ($managed instanceof TwoFactor) {
+            $this->em->detach($managed);
+        }
+        $deleted = $this->em->createQueryBuilder()
+            ->delete(TwoFactor::class, 't')
+            ->where('t.id = :id')
+            ->andWhere('t.isEnabled = :enabled')
+            ->setParameter('id', $twoFactor->getId())
+            ->setParameter('enabled', $twoFactor->isConfirmed(), Types::BOOLEAN)
+            ->getQuery()
+            ->execute();
+        if (1 !== $deleted) {
+            throw new \RuntimeException('The two-factor enrolment could not be deleted: it has changed.');
+        }
     }
 
     /**
@@ -348,16 +347,11 @@ class TwoFactorService
     public function countAttempt(TwoFactor $confirmed): ?int
     {
         $connection = $this->em->getConnection();
-        if (self::commitsAtOnce($connection)) {
-            try {
-                return $this->count($connection, (string) $confirmed->getUserId());
-            } catch (DriverException $e) {
-                throw self::tryAgain($e);
-            }
-        }
-
         $own = null;
         try {
+            if (self::commitsAtOnce($connection)) {
+                return $this->count($connection, (string) $confirmed->getUserId());
+            }
             if ($connection->getDatabasePlatform() instanceof SQLitePlatform) {
                 // It has one writer: either the count or the open transaction would fail.
                 throw new \LogicException('SQLite cannot write next to an open transaction.');
@@ -375,7 +369,7 @@ class TwoFactorService
 
             return $this->count($own, (string) $confirmed->getUserId());
         } catch (\Throwable $e) {
-            throw new ServiceUnavailableHttpException(self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted outside the open database transaction.', $e);
+            throw new ServiceUnavailableHttpException($e instanceof RetryableException ? 1 : self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted, so no code was checked.', $e);
         } finally {
             $own?->close();
         }
@@ -562,7 +556,7 @@ class TwoFactorService
 
     /**
      * The row as it is stored. The entity manager gives back an entity it has
-     * read before, although a new setup may have replaced it in the same row or
+     * read before, although another request may have changed the row since, or
      * the host may have changed it without saving. That one stays as it is, and
      * the answer is a copy with the stored values.
      *

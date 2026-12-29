@@ -7,6 +7,7 @@ namespace Escalated\Symfony\Service;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\RetryableException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
@@ -105,6 +106,11 @@ class TwoFactorService
             throw new \DomainException('Two-factor authentication is already enabled.');
         }
 
+        if (null !== $twoFactor && (string) $twoFactor->getUserId() !== (string) $userId) {
+            // The collation of the column ignores the difference; the setup is of someone else.
+            throw new \DomainException('Another user with a similar key has a two-factor setup.');
+        }
+
         $secret = $this->generateSecret();
         $codes = $this->generateRecoveryCodes();
         $sealedSecret = $this->sealer->seal($secret, self::SECRET_CONTEXT);
@@ -123,8 +129,8 @@ class TwoFactorService
             $this->insert((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret($sealedSecret)->setSealedRecoveryCodes($sealedCodes));
         } catch (UniqueConstraintViolationException $e) {
             throw new \DomainException('Another two-factor setup was started at the same moment.', 0, $e);
-        } catch (RetryableException $e) {
-            throw new ServiceUnavailableHttpException(1, self::CHANGED, $e);
+        } catch (DriverException $e) {
+            throw self::tryAgain($e);
         }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
@@ -184,9 +190,18 @@ class TwoFactorService
     {
         try {
             return $this->em->getConnection()->transactional($do(...));
-        } catch (RetryableException $e) {
-            throw new ServiceUnavailableHttpException(1, self::CHANGED, $e);
+        } catch (DriverException $e) {
+            throw self::tryAgain($e);
         }
+    }
+
+    /** The answer when another request was in the way, else the error itself. */
+    private static function tryAgain(DriverException $e): \Throwable
+    {
+        // DBAL does not know the lock timeout of PostgreSQL as retryable.
+        return $e instanceof RetryableException || '55P03' === $e->getSQLState()
+            ? new ServiceUnavailableHttpException(1, self::CHANGED, $e)
+            : $e;
     }
 
     /**
@@ -282,8 +297,8 @@ class TwoFactorService
         if (self::commitsAtOnce($connection)) {
             try {
                 return $this->count($connection, (string) $confirmed->getUserId());
-            } catch (RetryableException $e) {
-                throw new ServiceUnavailableHttpException(1, 'The two-factor attempt could not be counted. Try again.', $e);
+            } catch (DriverException $e) {
+                throw self::tryAgain($e);
             }
         }
 
@@ -294,6 +309,15 @@ class TwoFactorService
                 throw new \LogicException('SQLite cannot write next to an open transaction.');
             }
             $own = self::another($connection);
+
+            if ($connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+                // Without the role of the host it may not see the schema, and find another table.
+                $table = 'SELECT CAST(to_regclass(?) AS oid)';
+                $name = [$this->table(TwoFactorAttempts::class)];
+                if ($connection->fetchOne($table, $name) !== $own->fetchOne($table, $name)) {
+                    throw new \RuntimeException('The table of the attempts is another one on a new connection.');
+                }
+            }
 
             return $this->count($own, (string) $confirmed->getUserId());
         } catch (\Throwable $e) {

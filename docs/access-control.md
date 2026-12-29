@@ -136,6 +136,10 @@ With the switch on:
   does not undo the count; when that fails, the answer is 503 and no code is
   checked. On SQLite it cannot work: leave the two-factor routes out of such a
   transaction.
+- **One enrolment per user.** With text user keys (`ESCALATED_USER_KEY_TYPE`),
+  give the user columns a binary collation (`utf8mb4_bin` on MySQL) when keys
+  can differ only in case. Otherwise the database takes the two for one user:
+  only the first can set two-factor up, and the other is asked for its code.
 - **Every sign-in is challenged.** The host firewall's `LoginSuccessEvent` and
   `LogoutEvent` clear the mark (`EventSubscriber\TwoFactorSubscriber`), so a
   new login, including one through SSO, is challenged again. Escalated does

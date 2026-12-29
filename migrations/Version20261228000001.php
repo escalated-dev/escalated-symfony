@@ -31,7 +31,8 @@ final class Version20261228000001 extends PrefixedMigration
         );
 
         // Runs before the schema changes below. MySQL needs the inner derived table.
-        $this->addSql("DELETE FROM {$name} WHERE id NOT IN (SELECT keep_id FROM (SELECT COALESCE(MIN(CASE WHEN is_enabled THEN id END), MAX(id)) AS keep_id FROM {$name} GROUP BY user_id) kept)");
+        // By the exact key too, as this SQL may run later than the check: then the unique index fails.
+        $this->addSql("DELETE FROM {$name} WHERE id NOT IN (SELECT keep_id FROM (SELECT COALESCE(MIN(CASE WHEN is_enabled THEN id END), MAX(id)) AS keep_id FROM {$name} GROUP BY {$exact}) kept)");
 
         $table = $schema->getTable($name);
         $table->dropIndex('idx_two_factor_user');

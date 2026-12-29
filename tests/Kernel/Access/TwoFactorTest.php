@@ -15,6 +15,7 @@ use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\Event\PostLoadEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Tag;
@@ -1167,6 +1168,93 @@ final class TwoFactorTest extends EscalatedWebTestCase
     {
         yield 'the count' => ['escalated_two_factor_attempts', static fn (TwoFactorService $service, TwoFactor $enrolment): ?int => $service->countAttempt($enrolment)];
         yield 'a first setup' => ['escalated_two_factors', static fn (TwoFactorService $service, TwoFactor $enrolment, int $other): array => $service->begin($other)];
+    }
+
+    /** A collation can take `AgentA` and `agenta` for one user. */
+    public function testASetupOfAUserWithASimilarKeyIsNotReplaced(): void
+    {
+        $setup = (new TwoFactor())->setUserId('AgentA')->setMethod('totp')->setSealedSecret('kept')->setSealedRecoveryCodes('kept');
+        $repository = $this->createMock(EntityRepository::class);
+        $repository->method('findOneBy')->willReturn($setup);
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('getRepository')->willReturn($repository);
+        $em->expects(self::never())->method('getConnection');
+
+        $this->expectException(\DomainException::class);
+        (new TwoFactorService($em, new SecretSealer('test')))->begin('agenta');
+    }
+
+    /** `lock_timeout` ends the wait for a row that another transaction holds. */
+    public function testALockTimeoutIsAnsweredWithTryAgain(): void
+    {
+        $this->boot();
+        $connection = static::entityManager()->getConnection();
+        if (!$connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            self::markTestSkipped('PostgreSQL only.');
+        }
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $other = DriverManager::getConnection($connection->getParams(), $connection->getConfiguration());
+        $other->beginTransaction();
+        $other->executeStatement('UPDATE escalated_two_factors SET last_used_step = 1');
+        $connection->executeStatement("SET lock_timeout = '100ms'");
+
+        try {
+            $this->expectException(ServiceUnavailableHttpException::class);
+            $this->service()->useRecoveryCode($enrolment, $this->codes[0]);
+        } finally {
+            $other->rollBack();
+            $other->close();
+        }
+    }
+
+    /** The role that signs in may not see the schema of the tenant, and would count in `public`. */
+    public function testACodeIsRefusedWhenOnlyTheRoleOfTheHostSeesTheAttempts(): void
+    {
+        $this->boot();
+        $em = static::entityManager();
+        $connection = $em->getConnection();
+        if (!$connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            self::markTestSkipped('PostgreSQL only.');
+        }
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $tenant = 'escalated_test_'.bin2hex(random_bytes(6));
+        $login = $tenant.'_login';
+        $host = DriverManager::getConnection(['user' => $login, 'password' => 'test'] + $connection->getParams(), $connection->getConfiguration());
+        $made = [];
+        try {
+            foreach ([
+                "CREATE ROLE {$tenant}" => "DROP ROLE {$tenant}",
+                "CREATE ROLE {$login} LOGIN NOINHERIT PASSWORD 'test' IN ROLE {$tenant}" => "DROP ROLE {$login}",
+                "CREATE SCHEMA {$tenant}" => "DROP SCHEMA {$tenant} CASCADE",
+                "GRANT USAGE ON SCHEMA {$tenant} TO {$tenant}" => "REVOKE USAGE ON SCHEMA {$tenant} FROM {$tenant}",
+                "GRANT ALL ON escalated_two_factor_attempts TO {$login}" => "REVOKE ALL ON escalated_two_factor_attempts FROM {$login}",
+            ] as $make => $drop) {
+                $connection->executeStatement($make);
+                $made[] = $drop;
+            }
+            $connection->executeStatement("CREATE TABLE {$tenant}.escalated_two_factor_attempts (LIKE public.escalated_two_factor_attempts INCLUDING ALL)");
+            $connection->executeStatement("GRANT ALL ON {$tenant}.escalated_two_factor_attempts TO {$tenant}");
+            $host->executeStatement('SET search_path = "$user", public');
+            $host->beginTransaction();
+            $host->executeStatement("SET LOCAL ROLE {$tenant}");
+            $service = new TwoFactorService(new EntityManager($host, $em->getConfiguration(), $em->getEventManager()), new SecretSealer('test'));
+
+            try {
+                $service->countAttempt($enrolment);
+                self::fail('The attempt was counted.');
+            } catch (ServiceUnavailableHttpException) {
+            }
+            self::assertSame(0, $this->storedAttempts());
+        } finally {
+            $host->close();
+            foreach (array_reverse($made) as $drop) {
+                $connection->executeStatement($drop);
+            }
+        }
     }
 
     /** No transaction of DBAL is open there, but nothing is committed either. */

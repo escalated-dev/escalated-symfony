@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Service;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Mapping\ClassMetadata;
+use Doctrine\ORM\Query;
+use Doctrine\ORM\QueryBuilder;
+use Doctrine\ORM\UnitOfWork;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
@@ -19,6 +24,8 @@ use PragmaRX\Google2FA\Google2FA;
  */
 final class TwoFactorServiceTest extends TestCase
 {
+    private ?TwoFactor $stored = null;
+
     public function testItAcceptsTheRfc6238TestVector(): void
     {
         // RFC 6238 appendix B, SHA-1: T = 59 s gives 94287082 (8 digits),
@@ -113,16 +120,44 @@ final class TwoFactorServiceTest extends TestCase
 
     private function service(): TwoFactorService
     {
-        return new TwoFactorService($this->createMock(EntityManagerInterface::class), new SecretSealer('test-kernel-secret'));
+        // Codes are used on the row read again under the lock.
+        $query = $this->createMock(Query::class);
+        $query->method('setLockMode')->willReturnSelf();
+        $query->method('execute')->willReturn(1);
+        $query->method('getArrayResult')->willReturnCallback(fn (): array => [[
+            'isEnabled' => $this->stored?->isConfirmed(),
+            'userId' => $this->stored?->getUserId(),
+            'sealedSecret' => $this->stored?->getSealedSecret(),
+            'sealedRecoveryCodes' => $this->stored?->getSealedRecoveryCodes(),
+            'lastUsedStep' => $this->stored?->getLastUsedStep(),
+        ]]);
+        $builder = $this->createMock(QueryBuilder::class);
+        foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {
+            $builder->method($method)->willReturnSelf();
+        }
+        $builder->method('setParameter')->willReturnSelf();
+        $builder->method('getQuery')->willReturn($query);
+        $connection = $this->createMock(Connection::class);
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('createQueryBuilder')->willReturn($builder);
+        $em->method('getConnection')->willReturn($connection);
+        $em->method('getUnitOfWork')->willReturn($this->createMock(UnitOfWork::class));
+        $metadata = $this->createMock(ClassMetadata::class);
+        $metadata->method('setFieldValue')->willReturnCallback(static function (TwoFactor $row, string $field, mixed $value): void {
+            (new \ReflectionProperty($row, $field))->setValue($row, $value);
+        });
+        $em->method('getClassMetadata')->willReturn($metadata);
+
+        return new TwoFactorService($em, new SecretSealer('test-kernel-secret'));
     }
 
     private function enrolment(TwoFactorService $service, string $secret): TwoFactor
     {
-        $twoFactor = new TwoFactor();
-        $store = new \ReflectionMethod($service, 'storeSecret');
-        $store->invoke($service, $twoFactor, $secret);
-        $codes = new \ReflectionMethod($service, 'storeRecoveryCodes');
-        $codes->invoke($service, $twoFactor, $service->generateRecoveryCodes());
+        $sealer = new SecretSealer('test-kernel-secret');
+        $twoFactor = (new TwoFactor())
+            ->setSealedSecret($sealer->seal($secret, 'escalated-two-factor-secret'))
+            ->setSealedRecoveryCodes($sealer->seal(json_encode($service->generateRecoveryCodes(), \JSON_THROW_ON_ERROR), 'escalated-two-factor-recovery-codes'));
+        $this->stored = $twoFactor;
 
         return $twoFactor;
     }

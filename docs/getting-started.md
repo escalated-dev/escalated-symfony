@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- `@escalated-dev/escalated` 0.12.14 or later for the shared agent and admin pages
+- `@escalated-dev/escalated` 0.12.16 or later for the shared agent and admin pages
 - PHP 8.2+
 - Symfony 6.4 or 7.x
 - Doctrine ORM 2.17+ / 3.x

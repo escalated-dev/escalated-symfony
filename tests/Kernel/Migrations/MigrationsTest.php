@@ -95,6 +95,106 @@ final class MigrationsTest extends EscalatedKernelTestCase
         }
     }
 
+    /** Earlier versions could store several enrolments of a user. */
+    public function testMigratingKeepsOneTwoFactorEnrolmentPerUser(): void
+    {
+        $migrate = function (string $version): void {
+            $exitCode = $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true, '--allow-no-migration' => true]);
+            self::assertSame(0, $exitCode, "doctrine:migrations:migrate failed:\n".$this->console->getDisplay());
+        };
+        $before = 'Escalated\Symfony\Migrations\Version20261214000002';
+        $migrate($before);
+        $connection = self::getContainer()->get('doctrine.dbal.default_connection');
+        \assert($connection instanceof \Doctrine\DBAL\Connection);
+        $add = static function (int $userId, bool $enabled) use ($connection): int {
+            $connection->insert('escalated_two_factors', ['user_id' => $userId, 'method' => 'totp', 'is_enabled' => $enabled, 'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00'], ['is_enabled' => 'boolean']);
+
+            return (int) $connection->fetchOne('SELECT MAX(id) FROM escalated_two_factors');
+        };
+        $kept = [];
+        // Per user, the rows in the order they were stored, and the one that stays.
+        foreach ([[[false], 0], [[true], 0], [[false, false, false], 2], [[true, false, false], 0], [[false, true, false], 1], [[false, true, true], 1]] as $user => [$rows, $keep]) {
+            $ids = array_map(static fn (bool $enabled): int => $add($user + 1, $enabled), $rows);
+            $kept[] = $ids[$keep];
+        }
+        $stored = static fn (): array => array_map('intval', $connection->fetchFirstColumn('SELECT id FROM escalated_two_factors ORDER BY user_id'));
+
+        // Up, and again with nothing to do.
+        foreach (['latest', 'latest'] as $version) {
+            $migrate($version);
+            self::assertSame($kept, $stored());
+        }
+        self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factor_attempts'));
+        try {
+            $add(1, false);
+            self::fail('A second row was stored.');
+        } catch (\Doctrine\DBAL\Exception\UniqueConstraintViolationException) {
+        }
+
+        $migrate($before);
+        self::assertSame($kept, $stored());
+        $add(1, false);
+    }
+
+    /** MySQL does not undo the steps before the one that failed, here for a setup stored meanwhile. */
+    public function testTheTwoFactorMigrationCanBeRunAgainAfterAFailure(): void
+    {
+        $migrate = fn (string $version): int => $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true]);
+        self::assertSame(0, $migrate('Escalated\Symfony\Migrations\Version20261214000002'));
+        $connection = self::getContainer()->get('doctrine.dbal.default_connection');
+        \assert($connection instanceof \Doctrine\DBAL\Connection);
+        $connection->executeStatement('CREATE TABLE escalated_two_factor_attempts (user_key VARCHAR(64) NOT NULL, attempts INT NOT NULL, reset_at BIGINT NOT NULL, PRIMARY KEY (user_key))');
+        $connection->executeStatement('DROP INDEX idx_two_factor_user'.($connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform ? ' ON escalated_two_factors' : ''));
+
+        self::assertSame(0, $migrate('latest'), $this->console->getDisplay());
+        self::assertSame(0, $this->console(['command' => 'doctrine:schema:validate']), $this->console->getDisplay());
+    }
+
+    /** With text user keys, a collation can take `AgentA` and `agenta` for one user, as MySQL's default one does. */
+    public function testMigratingRefusesToMergeEnrolmentsOfDifferentUsers(): void
+    {
+        $connection = self::getContainer()->get('doctrine.dbal.default_connection');
+        \assert($connection instanceof \Doctrine\DBAL\Connection);
+        $platform = $connection->getDatabasePlatform();
+        $collate = static function (bool $exact) use ($connection, $platform): void {
+            if ($platform instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+                $connection->executeStatement('ALTER TABLE escalated_two_factors MODIFY user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE '.($exact ? 'utf8mb4_bin' : 'utf8mb4_unicode_ci').' NOT NULL');
+            } elseif ($platform instanceof \Doctrine\DBAL\Platforms\PostgreSQLPlatform) {
+                $connection->executeStatement("CREATE COLLATION IF NOT EXISTS escalated_test_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
+                $connection->executeStatement('ALTER TABLE escalated_two_factors ALTER user_id TYPE VARCHAR(191) COLLATE '.($exact ? '"C"' : 'escalated_test_ci'));
+            } else {
+                // SQLite cannot change a column: copy the rows into a new table.
+                $sql = (string) $connection->fetchOne("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'escalated_two_factors'");
+                $indexes = $connection->fetchFirstColumn("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'escalated_two_factors' AND sql IS NOT NULL");
+                $connection->executeStatement('ALTER TABLE escalated_two_factors RENAME TO old_two_factors');
+                foreach ($connection->fetchFirstColumn("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'old_two_factors' AND sql IS NOT NULL") as $index) {
+                    $connection->executeStatement("DROP INDEX {$index}");
+                }
+                $connection->executeStatement((string) preg_replace('/\buser_id [A-Z]+(\(\d+\))?( COLLATE "?\w+"?)?/', 'user_id VARCHAR(191) COLLATE '.($exact ? 'BINARY' : 'NOCASE'), $sql, 1, $replaced));
+                self::assertSame(1, $replaced, $sql);
+                foreach ($indexes as $index) {
+                    $connection->executeStatement($index);
+                }
+                $connection->executeStatement('INSERT INTO escalated_two_factors SELECT * FROM old_two_factors');
+                $connection->executeStatement('DROP TABLE old_two_factors');
+            }
+        };
+        $migrate = fn (string $version): int => $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true]);
+        self::assertSame(0, $migrate('Escalated\Symfony\Migrations\Version20261214000002'));
+        $collate(false);
+        foreach (['AgentA', 'agenta'] as $user) {
+            $connection->insert('escalated_two_factors', ['user_id' => $user, 'method' => 'totp', 'is_enabled' => true, 'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00'], ['is_enabled' => 'boolean']);
+        }
+
+        self::assertNotSame(0, $migrate('latest'));
+        self::assertStringContainsString('binary collation', $this->console->getDisplay());
+        self::assertSame(2, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+
+        $collate(true);
+        self::assertSame(0, $migrate('latest'), $this->console->getDisplay());
+        self::assertSame(2, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+    }
+
     /**
      * @param array<string, mixed> $input
      */

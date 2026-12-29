@@ -111,10 +111,11 @@ With the switch on:
   roles & permissions on). `setup` creates a pending secret and flashes
   `two_factor_setup: {qr_uri, recovery_codes}`; `confirm` takes the six-digit
   `code` and flashes `two_factor_confirmed: {recovery_codes}`; `disable`
-  removes the enrolment. The secret and the eight recovery codes are stored
-  encrypted (AES-256-GCM under a key derived from `kernel.secret`) and never
-  sent in props. Changing `kernel.secret` makes existing enrolments unusable:
-  reset them.
+  takes a `code` or `recovery_code` and removes the enrolment. An unfinished
+  setup is removed without one. The secret and the eight recovery codes are
+  stored encrypted (AES-256-GCM under a key derived from `kernel.secret`) and
+  never sent in props. Changing `kernel.secret` makes existing enrolments
+  unusable: reset them.
 - **Challenge.** When a staff user with a confirmed enrolment opens any admin
   or agent route (or an admin plugin endpoint) and this session has not
   passed the challenge for them, they are redirected to
@@ -128,9 +129,20 @@ With the switch on:
 - **No replay.** The time step of each accepted code is stored
   (`last_used_step`); that step and earlier ones are refused afterwards.
   Recovery codes work once.
-- **Throttled.** The verify route allows 5 attempts per minute per user
-  (`symfony/rate-limiter`, counters in the `guest_rate_limit.cache_pool`
-  pool); the sixth answers 429 with `Retry-After`.
+- **Throttled.** The challenge and `disable` share a limit of 5 attempts per
+  minute per user; the sixth answers 429 with `Retry-After`. The attempts are
+  counted in `escalated_two_factor_attempts`. While your application has a
+  transaction open, this uses a second database connection, so that a rollback
+  does not undo the count; when that fails, the answer is 503 and no code is
+  checked. On SQLite it cannot work: leave the two-factor routes out of such a
+  transaction. Open such a transaction through Doctrine: one started with a
+  `BEGIN` statement or on the native connection is not noticed, and may be
+  committed early. Behind a connection pooler, leave room for the second
+  connection of each simultaneous code check, or they wait for each other.
+- **One enrolment per user.** With text user keys (`ESCALATED_USER_KEY_TYPE`),
+  give the user columns a binary collation (`utf8mb4_bin` on MySQL) when keys
+  can differ only in case. Otherwise the database takes the two for one user:
+  only the first can set two-factor up, and the other is asked for its code.
 - **Every sign-in is challenged.** The host firewall's `LoginSuccessEvent` and
   `LogoutEvent` clear the mark (`EventSubscriber\TwoFactorSubscriber`), so a
   new login, including one through SSO, is challenged again. Escalated does
@@ -158,7 +170,9 @@ the user's enrolment so they can set it up again.
 1. Run the migrations (`Version20261031000001` adds
    `escalated_two_factors.last_used_step` and stores recovery codes encrypted;
    it removes enrolment rows written by the old, unrouted `TwoFactorService`,
-   which could never verify a real authenticator code).
+   which could never verify a real authenticator code; `Version20261228000001`
+   adds `escalated_two_factor_attempts` for the limit and keeps one enrolment
+   per user: the confirmed one, else the newest unfinished setup).
 2. Set `escalated.access.two_factor: true` or `ESCALATED_TWO_FACTOR=true`, and
    clear the cache.
 3. Only after telling staff, require it if you want to.

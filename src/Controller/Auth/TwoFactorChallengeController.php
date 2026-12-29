@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Controller\Auth;
 
+use Escalated\Symfony\Controller\ChecksTwoFactorCode;
 use Escalated\Symfony\EventSubscriber\TwoFactorSubscriber;
 use Escalated\Symfony\Rendering\UiRendererInterface;
 use Escalated\Symfony\Security\AccessFeatures;
@@ -15,13 +16,11 @@ use Escalated\Symfony\Service\TwoFactorService;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Session\FlashBagAwareSessionInterface;
-use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
@@ -36,14 +35,14 @@ use Symfony\Component\Security\Core\User\UserInterface;
 #[RequiresFeature(AccessFeatures::TWO_FACTOR)]
 class TwoFactorChallengeController extends AbstractController
 {
+    use ChecksTwoFactorCode;
+
     private readonly LoggerInterface $logger;
 
     public function __construct(
         private readonly UiRendererInterface $renderer,
         private readonly TwoFactorService $twoFactor,
         private readonly UserKeyResolver $userKeys,
-        #[Autowire(service: 'escalated.two_factor.limiter')]
-        private readonly RateLimiterFactory $limiter,
         ?LoggerInterface $logger = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
@@ -72,47 +71,23 @@ class TwoFactorChallengeController extends AbstractController
     {
         $userKey = $this->userKey();
 
-        // 5 attempts per minute per user, counted before anything is checked.
-        $limit = $this->limiter->create('user-'.$userKey)->consume();
-        if (!$limit->isAccepted()) {
-            $retryAfter = max(1, $limit->getRetryAfter()->getTimestamp() - time());
-
-            return new JsonResponse(
-                ['message' => 'Too many two-factor attempts. Try again in a minute.'],
-                Response::HTTP_TOO_MANY_REQUESTS,
-                ['Retry-After' => (string) $retryAfter],
-            );
-        }
-
         $twoFactor = $this->twoFactor->confirmedFor($userKey);
         if (null === $twoFactor) {
             return $this->toIntended($request);
         }
 
-        $payload = self::payload($request);
-        $recoveryCode = $payload['recovery_code'] ?? null;
-        $code = $payload['code'] ?? null;
-        $usingRecovery = \is_string($recoveryCode) && '' !== trim($recoveryCode);
-
-        if (!$usingRecovery && !(\is_string($code) && '' !== trim($code))) {
-            return $this->invalid($request, 'code', 'Enter the code from your authenticator app.');
+        // Counted before anything is checked.
+        if (null !== $tooMany = $this->tooManyTwoFactorAttempts($twoFactor)) {
+            return $tooMany;
         }
 
-        $passed = $usingRecovery
-            ? \strlen($recoveryCode) <= 64 && $this->twoFactor->useRecoveryCode($twoFactor, $recoveryCode)
-            : \strlen((string) $code) <= 16 && $this->twoFactor->verifyAndConsume($twoFactor, (string) $code);
-
-        if (!$passed) {
-            $this->logger->notice('Escalated: two-factor challenge failed', ['user_id' => $userKey, 'ip' => $request->getClientIp()]);
-
-            return $usingRecovery
-                ? $this->invalid($request, 'recovery_code', 'That recovery code is not valid.')
-                : $this->invalid($request, 'code', 'That code is not valid.');
+        $errors = $this->twoFactorCodeError($request, $twoFactor, self::submittedTwoFactorCode($request), 'Escalated: two-factor challenge failed');
+        if (null !== $errors) {
+            return $this->invalid($request, $errors);
         }
 
-        $session = $request->getSession();
-        $session->migrate(true);
-        TwoFactorSession::markPassed($session, $userKey);
+        $request->getSession()->migrate(true);
+        self::passTwoFactor($request, $userKey);
 
         return $this->toIntended($request);
     }
@@ -147,30 +122,17 @@ class TwoFactorChallengeController extends AbstractController
     /**
      * Back to the challenge with the error on the field that was sent (the
      * Inertia convention, flashed under `errors`); a JSON client gets a 422.
+     *
+     * @param array<string, string> $errors
      */
-    private function invalid(Request $request, string $field, string $message): Response
+    private function invalid(Request $request, array $errors): Response
     {
         if (TwoFactorSubscriber::wantsJson($request)) {
-            return new JsonResponse(['message' => $message, 'errors' => [$field => $message]], Response::HTTP_UNPROCESSABLE_ENTITY);
+            return new JsonResponse(['message' => reset($errors), 'errors' => $errors], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        $this->addFlash('errors', [$field => $message]);
+        $this->addFlash('errors', $errors);
 
         return $this->redirectToRoute('escalated.two-factor.challenge', [], Response::HTTP_SEE_OTHER);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private static function payload(Request $request): array
-    {
-        $content = (string) $request->getContent();
-        if ('' !== $content && str_contains((string) $request->headers->get('Content-Type'), 'json')) {
-            $decoded = json_decode($content, true);
-
-            return \is_array($decoded) ? $decoded : [];
-        }
-
-        return $request->request->all();
     }
 }

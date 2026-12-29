@@ -61,6 +61,18 @@ final class InertiaErrorPageTest extends EscalatedWebTestCase
         }
     }
 
+    /** Exception headers are a plain array: any case, one value or a list. */
+    public function testKeepsRetryAfterHoweverTheExceptionSpellsIt(): void
+    {
+        $client = static::clientWithSchema();
+
+        foreach (['headers[Retry-After]=45', 'headers[retry-after]=45', 'headers[RETRY-AFTER][]=45', 'headers[Retry-After][]=45&headers[Retry-After][]=90'] as $query) {
+            $client->request('GET', '/support/error-probe/thrown/503?'.$query, server: self::INERTIA);
+            $this->assertErrorPage($client, 503);
+            self::assertSame(['45'], $client->getResponse()->headers->all('Retry-After'), $query);
+        }
+    }
+
     public function testReturnedErrorResponsesGetTheErrorPage(): void
     {
         $client = static::clientWithSchema();

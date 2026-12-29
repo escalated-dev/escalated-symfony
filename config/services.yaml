@@ -91,8 +91,8 @@ services:
 
     # Two-factor (ADR 2026-10-29-configurable-access-features): TOTP through
     # pragmarx/google2fa, secrets and recovery codes sealed under kernel.secret,
-    # and the verify route limited to 5 attempts per minute per user (counters
-    # in the guest rate limit cache pool).
+    # and the verify and disable routes limited together to 5 attempts per
+    # minute per user (counted in the database).
     Escalated\Symfony\Security\SecretSealer:
         arguments:
             $secret: '%kernel.secret%'
@@ -105,12 +105,6 @@ services:
     escalated.two_factor.limiter_storage:
         class: Symfony\Component\RateLimiter\Storage\CacheStorage
         arguments: ['@escalated.guest_rate_limit.cache']
-
-    escalated.two_factor.limiter:
-        class: Symfony\Component\RateLimiter\RateLimiterFactory
-        arguments:
-            $config: { id: 'escalated_two_factor', policy: 'fixed_window', limit: 5, interval: '1 minute' }
-            $storage: '@escalated.two_factor.limiter_storage'
 
     # Agent replies by email: rejection notices, at most 3 an hour per staff
     # member (counters in the guest rate limit cache pool).

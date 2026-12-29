@@ -17,6 +17,20 @@
 
 - The quick start and getting started guide add the GitHub repository as a Composer VCS repository before `composer require`, because the package is not on Packagist.
 
+### Security
+
+- Turning two-factor off needs an authenticator or recovery code. The attempts count towards the same limit as the challenge, 5 per minute per user, also for simultaneous requests and when the host rolls its own transaction back. An unfinished setup is still removed without a code.
+- Two-factor throttling and other 429 or 503 answers keep their `Retry-After` header on Inertia requests.
+- An authenticator or recovery code can be used only once, also by two sign-ins at the same moment.
+- Confirming a two-factor setup that was removed or replaced at the same moment no longer reports that two-factor is on. A user has one enrolment at most: a second setup started at the same moment, or while the earlier one is confirmed, is refused and shows no secret.
+
+### Upgrading
+
+- Run the Doctrine migrations before deploying: `Version20261228000001` adds the table `escalated_two_factor_attempts`, which counts the attempts to enter a two-factor code, and makes `user_id` unique in `escalated_two_factors`. Of several rows of a user the confirmed one stays (the one with the lowest ID), else the newest unfinished setup; the others are deleted, and rolling back does not restore them. With text user keys it stops, before changing anything, when two keys differ only in a way the collation ignores, such as `AgentA` and `agenta`, which MySQL's default collation does: give `user_id` a binary collation first (`utf8mb4_bin` on MySQL). Migrate while no one is setting up two-factor: a setup confirmed at that moment can be deleted with the other rows. Until the new code is deployed, starting an unfinished setup again fails. Update all servers together: an old one still turns two-factor off without a code.
+- If your application runs whole requests in a database transaction, a two-factor code now needs a second database connection for a moment. SQLite cannot count while that transaction is open, so codes are refused there; leave the two-factor routes out of the transaction.
+- For code that uses the bundle's classes directly: the service `escalated.two_factor.limiter` and the `$limiter` argument of `TwoFactorChallengeController` are gone. `TwoFactorService::confirm()` returns whether the setup was confirmed. `begin()` throws a `\DomainException` when the user has a confirmed enrolment or another request changed the setup, and replaces an unfinished setup: an enrolment read before that no longer matches. `begin()`, `confirm()`, `verifyAndConsume()` and `useRecoveryCode()` no longer save other pending changes, and `begin()` no longer triggers Doctrine's entity events.
+- Update the published `@escalated-dev/escalated` UI assets together with this version. Older ones do not send the code that turning two-factor off now needs.
+
 ## [0.3.16] - 2026-12-19
 
 ### Added

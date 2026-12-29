@@ -134,7 +134,7 @@ class StringUserKeyTest extends TestCase
     public function testTwoFactorAcceptsAUuidUserKey(): void
     {
         $repository = $this->createMock(EntityRepository::class);
-        $repository->expects($this->exactly(2))->method('findOneBy')
+        $repository->expects($this->exactly(3))->method('findOneBy')
             ->with($this->callback(static fn (array $criteria): bool => self::UUID === $criteria['userId']))
             ->willReturn(null);
         $persisted = [];

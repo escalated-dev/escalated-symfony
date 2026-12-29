@@ -84,7 +84,8 @@ class TwoFactorService
      *
      * @return array{secret: string, recovery_codes: list<string>}
      *
-     * @throws \DomainException when another setup has already replaced this one
+     * @throws \DomainException when the user has a confirmed enrolment, or when
+     *                          another setup has already replaced this one
      */
     public function begin(int|string $userId): array
     {
@@ -114,6 +115,12 @@ class TwoFactorService
             throw $e;
         }
 
+        // An earlier setup confirmed until now stays; this one could not be.
+        if (null !== $this->confirmedFor($userId)) {
+            $this->deleteAsRead($twoFactor);
+
+            throw new \DomainException('Two-factor authentication is already enabled.');
+        }
         if ($this->pendingFor($userId)?->getId() !== $twoFactor->getId()) {
             throw new \DomainException('Another two-factor setup was started at the same moment.');
         }

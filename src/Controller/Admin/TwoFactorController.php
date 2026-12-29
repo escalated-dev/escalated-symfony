@@ -66,14 +66,17 @@ class TwoFactorController extends AbstractController
         $userKey = $this->staffKey();
 
         if (null !== $this->twoFactor->confirmedFor($userKey)) {
-            $this->addFlash('error', 'Two-factor authentication is already enabled. Disable it first to set it up again.');
-
-            return $this->back();
+            return $this->alreadyEnabled();
         }
 
         try {
             $enrolment = $this->twoFactor->begin($userKey);
         } catch (\DomainException) {
+            // The earlier setup may have been confirmed meanwhile.
+            if (null !== $this->twoFactor->confirmedFor($userKey)) {
+                return $this->alreadyEnabled();
+            }
+
             return $this->invalid('Another two-factor setup was started at the same moment. Start again.');
         }
         $this->addFlash('two_factor_setup', [
@@ -177,6 +180,13 @@ class TwoFactorController extends AbstractController
         }
 
         return (string) $user?->getUserIdentifier();
+    }
+
+    private function alreadyEnabled(): Response
+    {
+        $this->addFlash('error', 'Two-factor authentication is already enabled. Disable it first to set it up again.');
+
+        return $this->back();
     }
 
     private function invalid(string $message, string $field = 'code'): Response

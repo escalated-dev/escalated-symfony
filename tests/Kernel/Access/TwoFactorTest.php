@@ -614,7 +614,8 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->boot();
         $this->enrol($this->agent);
         $userId = (int) $this->agent->getId();
-        $this->service()->begin($userId);
+        static::entityManager()->persist((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x'));
+        static::entityManager()->flush();
         $connection = static::entityManager()->getConnection();
         $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors ORDER BY id');
         self::assertCount(2, $before);
@@ -718,16 +719,20 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $userId = (int) $this->agent->getId();
         $this->service()->begin($userId);
         $id = $this->service()->pendingFor($userId)?->getId();
+        self::assertNotNull($id);
         static::entityManager()->clear();
+        $this->client->loginUser($this->agent);
         $this->onceLoaded(static fn (TwoFactor $row): bool => $id === $row->getId(), static function () use ($id): void {
             static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true WHERE id = ?', [$id]);
         });
 
-        $this->service()->begin($userId);
+        $this->client->request('POST', self::ENROL.'/setup');
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame(['Two-factor authentication is already enabled. Disable it first to set it up again.'], $this->flash('error'));
+        self::assertSame([], $this->flash('two_factor_setup'));
         static::entityManager()->clear();
-        self::assertNotNull($id);
         self::assertSame($id, $this->service()->confirmedFor($userId)?->getId());
-        self::assertNotSame($id, $this->service()->pendingFor($userId)?->getId());
+        self::assertNull($this->service()->pendingFor($userId));
     }
 
     /** Another setup starts and ends while this one replaces the earlier. */

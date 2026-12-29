@@ -95,6 +95,47 @@ final class MigrationsTest extends EscalatedKernelTestCase
         }
     }
 
+    /** Earlier versions could store several enrolments of a user. */
+    public function testMigratingKeepsOneTwoFactorEnrolmentPerUser(): void
+    {
+        $migrate = function (string $version): void {
+            $exitCode = $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true, '--allow-no-migration' => true]);
+            self::assertSame(0, $exitCode, "doctrine:migrations:migrate failed:\n".$this->console->getDisplay());
+        };
+        $before = 'Escalated\Symfony\Migrations\Version20261214000002';
+        $migrate($before);
+        $connection = self::getContainer()->get('doctrine.dbal.default_connection');
+        \assert($connection instanceof \Doctrine\DBAL\Connection);
+        $add = static function (int $userId, bool $enabled) use ($connection): int {
+            $connection->insert('escalated_two_factors', ['user_id' => $userId, 'method' => 'totp', 'is_enabled' => $enabled, 'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00'], ['is_enabled' => 'boolean']);
+
+            return (int) $connection->fetchOne('SELECT MAX(id) FROM escalated_two_factors');
+        };
+        $kept = [];
+        // Per user, the rows in the order they were stored, and the one that stays.
+        foreach ([[[false], 0], [[true], 0], [[false, false, false], 2], [[true, false, false], 0], [[false, true, false], 1], [[false, true, true], 1]] as $user => [$rows, $keep]) {
+            $ids = array_map(static fn (bool $enabled): int => $add($user + 1, $enabled), $rows);
+            $kept[] = $ids[$keep];
+        }
+        $stored = static fn (): array => array_map('intval', $connection->fetchFirstColumn('SELECT id FROM escalated_two_factors ORDER BY user_id'));
+
+        // Up, and again with nothing to do.
+        foreach (['latest', 'latest'] as $version) {
+            $migrate($version);
+            self::assertSame($kept, $stored());
+        }
+        self::assertSame(0, (int) $connection->fetchOne('SELECT SUM(attempts) + SUM(attempts_reset_at) FROM escalated_two_factors'));
+        try {
+            $add(1, false);
+            self::fail('A second row was stored.');
+        } catch (\Doctrine\DBAL\Exception\UniqueConstraintViolationException) {
+        }
+
+        $migrate($before);
+        self::assertSame($kept, $stored());
+        $add(1, false);
+    }
+
     /**
      * @param array<string, mixed> $input
      */

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
-use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\Event\PostLoadEventArgs;
+use Doctrine\ORM\Event\PrePersistEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\TwoFactor;
@@ -499,6 +499,39 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertNull($this->enrolment($this->agent));
     }
 
+    /** Also in the enrolment itself: only what the check stores changes there. */
+    public function testCheckingACodeKeepsUnsavedChangesOfTheEnrolment(): void
+    {
+        $this->boot();
+        $secret = $this->enrol($this->agent);
+        $em = static::entityManager();
+        $em->clear();
+        $twoFactor = $this->enrolment($this->agent);
+        self::assertNotNull($twoFactor);
+        $twoFactor->setMethod('host');
+        $saved = static fn (): mixed => $em->getConnection()->fetchOne('SELECT method FROM escalated_two_factors');
+
+        self::assertFalse($this->service()->useRecoveryCode($twoFactor, 'wrong'));
+        self::assertFalse($this->service()->verifyAndConsume($twoFactor, $this->wrongCode($secret)));
+        self::assertSame(['code' => 'no'], $this->service()->removeChecked($twoFactor->getUserId(), static fn (): array => ['code' => 'no']));
+        self::assertSame('host', $twoFactor->getMethod(), 'refused');
+        self::assertTrue($this->service()->useRecoveryCode($twoFactor, $this->codes[0]));
+        self::assertTrue($this->service()->verifyAndConsume($twoFactor, $this->code($secret)));
+        self::assertSame('host', $twoFactor->getMethod(), 'accepted');
+        self::assertSame('totp', $saved());
+
+        // The next flush saves the host's change, not the older codes again.
+        $this->asAnotherRequest(function (TwoFactorService $service, TwoFactor $other): void {
+            self::assertTrue($service->useRecoveryCode($other, $this->codes[1]));
+        });
+        $em->flush();
+        self::assertSame('host', $saved());
+        $em->clear();
+        $twoFactor = $this->enrolment($this->agent);
+        self::assertNotNull($twoFactor);
+        self::assertSame(\array_slice($this->codes, 2), $this->service()->recoveryCodesOf($twoFactor));
+    }
+
     /** Another request used the code, or removed the enrolment, after this one read it. */
     #[DataProvider('staleEnrolments')]
     public function testAStaleEnrolmentDoesNotAcceptACode(string $field, string $meanwhile): void
@@ -579,51 +612,18 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertSame($before, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors'));
     }
 
-    /** The lock prevents this; without it, the removal stops. */
-    public function testASetupConfirmedAfterItWasReadStopsTheRemoval(): void
-    {
-        $this->boot();
-        $userId = (int) $this->agent->getId();
-        $this->service()->begin($userId);
-        static::entityManager()->clear();
-        static::entityManager()->getEventManager()->addEventListener('postLoad', new class {
-            private bool $done = false;
-
-            public function postLoad(PostLoadEventArgs $event): void
-            {
-                if (!$this->done && $event->getObject() instanceof TwoFactor) {
-                    $this->done = true;
-                    $event->getObjectManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
-                }
-            }
-        });
-
-        try {
-            $this->service()->removeChecked($userId, static fn (TwoFactor $confirmed): array => ['code' => 'needed']);
-            self::fail('The removal went on.');
-        } catch (\RuntimeException $e) {
-            self::assertStringContainsString('has changed', $e->getMessage());
-        }
-        self::assertTrue(static::entityManager()->isOpen());
-        self::assertNotNull($this->enrolment($this->agent));
-    }
-
-    /** A setup beside a confirmed enrolment changes while the code is checked. */
-    public function testAStoppedRemovalKeepsEveryRowAndTheCode(): void
+    /** The enrolment changes while the code is checked. */
+    public function testAStoppedRemovalKeepsTheEnrolmentAndTheCode(): void
     {
         $this->boot();
         $this->enrol($this->agent);
-        $userId = (int) $this->agent->getId();
-        static::entityManager()->persist((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x'));
-        static::entityManager()->flush();
         $connection = static::entityManager()->getConnection();
-        $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors ORDER BY id');
-        self::assertCount(2, $before);
+        $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors');
 
         try {
-            $this->service()->removeChecked($userId, function (TwoFactor $confirmed) use ($connection): ?array {
+            $this->service()->removeChecked((int) $this->agent->getId(), function (TwoFactor $confirmed) use ($connection): ?array {
                 self::assertTrue($this->service()->useRecoveryCode($confirmed, $this->codes[0]));
-                $connection->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
+                $connection->executeStatement('UPDATE escalated_two_factors SET is_enabled = false');
 
                 return null;
             });
@@ -631,7 +631,8 @@ final class TwoFactorTest extends EscalatedWebTestCase
         } catch (\RuntimeException $e) {
             self::assertStringContainsString('has changed', $e->getMessage());
         }
-        self::assertSame($before, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors ORDER BY id'));
+        self::assertSame($before, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors'));
+        self::assertTrue($this->enrolment($this->agent)?->isConfirmed());
     }
 
     public function testASetupConfirmedMeanwhileIsNotRemovedWithoutACode(): void
@@ -656,17 +657,26 @@ final class TwoFactorTest extends EscalatedWebTestCase
     {
         $this->boot();
         $userId = (int) $this->agent->getId();
-        $secret = $this->service()->begin($userId)['secret'];
-        $this->client->loginUser($this->agent);
-        static::entityManager()->clear();
-        // The change follows the read that first sees the code as used.
-        $this->onceLoaded(static fn (TwoFactor $row): bool => null !== $row->getLastUsedStep(), static function (TwoFactorService $service, TwoFactor $other) use ($meanwhile, $userId): void {
+        $service = new class(static::entityManager(), static::getContainer()->get(SecretSealer::class), static::getContainer()->get(AccessFeatures::class)) extends TwoFactorService {
+            public ?\Closure $meanwhile = null;
+
+            public function confirm(TwoFactor $twoFactor): bool
+            {
+                ($this->meanwhile ?? static fn () => null)();
+
+                return parent::confirm($twoFactor);
+            }
+        };
+        static::getContainer()->set(TwoFactorService::class, $service);
+        $secret = $service->begin($userId)['secret'];
+        $service->meanwhile = fn () => $this->asAnotherRequest(static function (TwoFactorService $service, TwoFactor $other) use ($meanwhile, $userId): void {
             match ($meanwhile) {
                 'removed' => $service->removeChecked($userId, static fn (): array => ['code' => 'needed']),
                 'replaced' => $service->begin($userId),
                 'confirmed' => self::assertTrue($service->confirm($other)),
             };
         });
+        $this->client->loginUser($this->agent);
 
         $this->client->request('POST', self::ENROL.'/confirm', ['code' => $this->code($secret)]);
         self::assertResponseRedirects(self::ENROL);
@@ -759,41 +769,35 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertSame($newest, $this->service()->secretOf($pending));
     }
 
-    public function testASetupThatCannotReplaceTheEarlierOneLeavesIt(): void
+    /** Two first setups: the other one is stored while this one is made. */
+    public function testOnlyOneOfTwoFirstSetupsIsStored(): void
     {
         $this->boot();
         $userId = (int) $this->agent->getId();
-        $this->service()->begin($userId);
-        $connection = static::entityManager()->getConnection();
-        $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors');
-        $this->holdEnrolments();
+        $em = static::entityManager();
+        $this->client->loginUser($this->agent);
+        $other = new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration()), static::getContainer()->get(SecretSealer::class));
+        $em->getEventManager()->addEventListener('prePersist', new class(static fn () => $other->begin($userId)) {
+            public function __construct(private readonly \Closure $run)
+            {
+            }
 
-        try {
-            $this->service()->begin($userId);
-            self::fail('The setup went on.');
-        } catch (ForeignKeyConstraintViolationException) {
-        }
-        self::assertSame($before, $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors'));
-        $connection->executeStatement('DROP TABLE test_holds');
-    }
-
-    /** The row disappears between the locked read and the write. */
-    public function testASetupIsNotConfirmedWhenNothingWasStored(): void
-    {
-        $this->boot();
-        $userId = (int) $this->agent->getId();
-        $this->service()->begin($userId);
-        $pending = $this->service()->pendingFor($userId);
-        self::assertNotNull($pending);
-        $this->onceLoaded(static fn (TwoFactor $row): bool => true, static function (): void {
-            static::entityManager()->getConnection()->executeStatement('DELETE FROM escalated_two_factors');
+            public function prePersist(PrePersistEventArgs $event): void
+            {
+                if ($event->getObject() instanceof TwoFactor) {
+                    ($this->run)();
+                }
+            }
         });
 
-        self::assertFalse($this->service()->confirm($pending));
-        self::assertFalse($pending->isConfirmed());
-        self::assertNull($pending->getVerifiedAt());
-        static::entityManager()->flush();
-        self::assertNull($this->enrolment($this->agent));
+        $this->client->request('POST', self::ENROL.'/setup');
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame([['code' => 'Another two-factor setup was started at the same moment. Start again.']], $this->flash('errors'));
+        self::assertSame([], $this->flash('two_factor_setup'));
+        self::assertEquals(1, $em->getConnection()->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+        $pending = $other->pendingFor($userId);
+        self::assertNotNull($pending);
+        self::assertTrue($other->confirm($pending));
     }
 
     /** The limit holds, and waits for nothing, whatever the cache does. */
@@ -836,46 +840,6 @@ final class TwoFactorTest extends EscalatedWebTestCase
         static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET attempts_reset_at = ?', [time()]);
         $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
         self::assertResponseRedirects(self::DASHBOARD);
-    }
-
-    /** Two setups at the same moment can both be pending; one is confirmed. */
-    public function testOnlyOneOfTwoPendingSetupsIsConfirmed(): void
-    {
-        $this->boot();
-        $userId = (int) $this->agent->getId();
-        $this->service()->begin($userId);
-        $first = $this->service()->pendingFor($userId);
-        self::assertNotNull($first);
-        $second = (new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x');
-        static::entityManager()->persist($second);
-        static::entityManager()->flush();
-        $this->asAnotherRequest(static function (TwoFactorService $service, TwoFactor $other) use ($second): void {
-            self::assertSame($second->getId(), $other->getId());
-            self::assertTrue($service->confirm($other));
-        });
-
-        self::assertFalse($this->service()->confirm($first));
-        self::assertFalse($first->isConfirmed());
-        static::entityManager()->clear();
-        self::assertSame($second->getId(), $this->service()->confirmedFor($userId)?->getId());
-        self::assertSame($first->getId(), $this->service()->pendingFor($userId)?->getId());
-    }
-
-    /** Of two setups at the same moment the newest counts. */
-    public function testTheOlderOfTwoPendingSetupsIsNotConfirmed(): void
-    {
-        $this->boot();
-        $userId = (int) $this->agent->getId();
-        $this->service()->begin($userId);
-        $older = $this->service()->pendingFor($userId);
-        self::assertNotNull($older);
-        $newer = (new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret('x')->setSealedRecoveryCodes('x');
-        static::entityManager()->persist($newer);
-        static::entityManager()->flush();
-
-        self::assertFalse($this->service()->confirm($older));
-        self::assertNull($this->service()->confirmedFor($userId));
-        self::assertTrue($this->service()->confirm($newer));
     }
 
     /** A setup confirmed after the read that decided on the count. */

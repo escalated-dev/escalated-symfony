@@ -10,14 +10,14 @@ use Escalated\Symfony\Doctrine\UserIdType;
 use Symfony\Component\Serializer\Attribute\Ignore;
 
 /**
- * A user's TOTP enrolment. Pending until confirmed with a code
+ * A user's TOTP enrolment, one at most. Pending until confirmed with a code
  * (`isEnabled`, `verifiedAt`). The secret and the recovery codes are stored
  * sealed (Security\SecretSealer); Service\TwoFactorService seals and opens
  * them, so this entity only ever holds ciphertext.
  */
 #[ORM\Entity]
 #[ORM\Table(name: 'escalated_two_factors')]
-#[ORM\Index(columns: ['user_id'], name: 'idx_two_factor_user')]
+#[ORM\UniqueConstraint(name: 'uniq_two_factor_user', columns: ['user_id'])]
 #[ORM\HasLifecycleCallbacks]
 class TwoFactor
 {

@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Tests\Service;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\Query;
 use Doctrine\ORM\QueryBuilder;
 use Escalated\Symfony\Entity\TwoFactor;
@@ -120,41 +121,40 @@ final class TwoFactorServiceTest extends TestCase
     {
         // Codes are used on the row read again under the lock.
         $query = $this->createMock(Query::class);
-        $query->method('setHint')->willReturnSelf();
         $query->method('setLockMode')->willReturnSelf();
         $query->method('execute')->willReturn(1);
-        $query->method('getResult')->willReturnCallback(fn (): array => [$this->stored]);
+        $query->method('getArrayResult')->willReturnCallback(fn (): array => [[
+            'isEnabled' => $this->stored?->isConfirmed(),
+            'sealedSecret' => $this->stored?->getSealedSecret(),
+            'sealedRecoveryCodes' => $this->stored?->getSealedRecoveryCodes(),
+            'lastUsedStep' => $this->stored?->getLastUsedStep(),
+        ]]);
         $builder = $this->createMock(QueryBuilder::class);
         foreach (['select', 'from', 'update', 'set', 'where', 'orderBy'] as $method) {
             $builder->method($method)->willReturnSelf();
         }
-        $new = [];
-        $builder->method('setParameter')->willReturnCallback(static function (string $key, mixed $value) use (&$new, $builder): QueryBuilder {
-            $new[$key] = $value;
-
-            return $builder;
-        });
+        $builder->method('setParameter')->willReturnSelf();
         $builder->method('getQuery')->willReturn($query);
         $connection = $this->createMock(Connection::class);
         $connection->method('transactional')->willReturnCallback(static fn (callable $func): mixed => $func($connection));
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('createQueryBuilder')->willReturn($builder);
         $em->method('getConnection')->willReturn($connection);
-        $em->method('refresh')->willReturnCallback(static function (TwoFactor $row) use (&$new): void {
-            $row->setLastUsedStep($new['lastUsedStep'] ?? $row->getLastUsedStep());
-            $row->setSealedRecoveryCodes($new['sealedRecoveryCodes'] ?? $row->getSealedRecoveryCodes());
+        $metadata = $this->createMock(ClassMetadata::class);
+        $metadata->method('setFieldValue')->willReturnCallback(static function (TwoFactor $row, string $field, mixed $value): void {
+            (new \ReflectionProperty($row, $field))->setValue($row, $value);
         });
+        $em->method('getClassMetadata')->willReturn($metadata);
 
         return new TwoFactorService($em, new SecretSealer('test-kernel-secret'));
     }
 
     private function enrolment(TwoFactorService $service, string $secret): TwoFactor
     {
-        $twoFactor = new TwoFactor();
-        $store = new \ReflectionMethod($service, 'storeSecret');
-        $store->invoke($service, $twoFactor, $secret);
-        $codes = new \ReflectionMethod($service, 'storeRecoveryCodes');
-        $codes->invoke($service, $twoFactor, $service->generateRecoveryCodes());
+        $sealer = new SecretSealer('test-kernel-secret');
+        $twoFactor = (new TwoFactor())
+            ->setSealedSecret($sealer->seal($secret, 'escalated-two-factor-secret'))
+            ->setSealedRecoveryCodes($sealer->seal(json_encode($service->generateRecoveryCodes(), \JSON_THROW_ON_ERROR), 'escalated-two-factor-recovery-codes'));
         $this->stored = $twoFactor;
 
         return $twoFactor;

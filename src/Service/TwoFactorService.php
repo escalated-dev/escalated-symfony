@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
-use Doctrine\ORM\Query;
-use Escalated\Symfony\Doctrine\UserIdType;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
@@ -76,76 +75,50 @@ class TwoFactorService
     }
 
     /**
-     * Start (or restart) a pending enrolment for the user: any earlier pending
-     * one is replaced. A confirmed enrolment is left alone, also when it was
-     * confirmed at this moment; disable it first. Of two setups at the same
-     * moment the newest counts. Nothing is locked before the insert: on MySQL,
-     * first setups that do so stop each other.
+     * Start (or restart) a pending enrolment for the user: an earlier pending
+     * one is replaced. A confirmed enrolment is left alone; disable it first.
+     * A user has one row, so of two setups at the same moment one is refused.
      *
      * @return array{secret: string, recovery_codes: list<string>}
      *
      * @throws \DomainException when the user has a confirmed enrolment, or when
-     *                          another setup has already replaced this one
+     *                          another request changed the setup meanwhile
      */
     public function begin(int|string $userId): array
     {
         $secret = $this->generateSecret();
         $codes = $this->generateRecoveryCodes();
+        $sealedSecret = $this->sealer->seal($secret, self::SECRET_CONTEXT);
+        $sealedCodes = $this->sealRecoveryCodes($codes);
 
-        $twoFactor = (new TwoFactor())->setUserId($userId)->setMethod('totp');
-        $this->storeSecret($twoFactor, $secret);
-        $this->storeRecoveryCodes($twoFactor, $codes);
-        try {
-            $this->em->getConnection()->transactional(function () use ($userId, $twoFactor): void {
-                $this->em->persist($twoFactor);
-                $this->em->flush();
-                $this->em->detach($twoFactor);
-
-                foreach ($this->em->getRepository(TwoFactor::class)->findBy(['userId' => $userId, 'isEnabled' => false], ['id' => 'ASC']) as $pending) {
-                    if ($pending->getId() < $twoFactor->getId()) {
-                        $this->em->detach($pending);
-                        $this->deleteAsRead($pending);
-                    }
-                }
-            });
-        } catch (\Throwable $e) {
-            // As after a failed flush: what it wrote was rolled back.
-            $this->em->close();
-
-            throw $e;
-        }
-
-        // An earlier setup confirmed until now stays; this one could not be.
-        if (null !== $this->confirmedFor($userId)) {
-            $this->deleteAsRead($twoFactor);
-
+        $twoFactor = $this->rowFor($userId);
+        if (true === $twoFactor?->isConfirmed()) {
             throw new \DomainException('Two-factor authentication is already enabled.');
         }
-        if ($this->pendingFor($userId)?->getId() !== $twoFactor->getId()) {
-            throw new \DomainException('Another two-factor setup was started at the same moment.');
+        if (null !== $twoFactor) {
+            if (!$this->useLocked($twoFactor, static fn (): array => ['sealedSecret' => $sealedSecret, 'sealedRecoveryCodes' => $sealedCodes, 'lastUsedStep' => null])) {
+                throw new \DomainException('The two-factor setup was changed at the same moment.');
+            }
+
+            return ['secret' => $secret, 'recovery_codes' => $codes];
+        }
+
+        $this->em->persist((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret($sealedSecret)->setSealedRecoveryCodes($sealedCodes));
+        try {
+            $this->em->flush();
+        } catch (UniqueConstraintViolationException $e) {
+            throw null !== $this->rowFor($userId) ? new \DomainException('Another two-factor setup was started at the same moment.', 0, $e) : $e;
         }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
     }
 
-    /**
-     * Enable a pending enrolment; false when it is gone or no longer pending,
-     * when another one of the user is confirmed, or when a newer setup exists.
-     * Two setups at the same moment can both be pending, so all of the user's
-     * rows are held, and the checks read again after that.
-     */
+    /** Enable a pending enrolment; false when it was removed, replaced or confirmed since it was read. */
     public function confirm(TwoFactor $twoFactor): bool
     {
-        $userId = $twoFactor->getUserId();
-        $ids = $this->idsOf($userId);
-
-        return $this->em->getConnection()->transactional(function () use ($twoFactor, $userId, $ids): bool {
-            array_map($this->locked(...), $ids);
-
-            return null === $this->confirmedFor($userId)
-                && $this->pendingFor($userId)?->getId() === $twoFactor->getId()
-                && $this->useLocked($twoFactor, static fn (): array => ['isEnabled' => true, 'verifiedAt' => new \DateTimeImmutable()]);
-        });
+        return $this->useLocked($twoFactor, static fn (array $current): ?array => $current['isEnabled']
+            ? null
+            : ['isEnabled' => true, 'verifiedAt' => new \DateTimeImmutable()]);
     }
 
     /** Remove every enrolment the user has (confirmed or pending); the number removed. */
@@ -161,12 +134,11 @@ class TwoFactorService
     }
 
     /**
-     * Remove the user's enrolments at their own request. A confirmed one is
+     * Remove the user's enrolment at their own request. A confirmed one is
      * first handed to `$check`; when that returns errors nothing is removed.
      *
      * One transaction, so a code is not used up when the removal fails. The
-     * rows are read again under a lock, so no other request changes them until
-     * they are deleted; a row that is not as it was read stops the removal.
+     * row is locked, so no other request changes it until it is deleted.
      * Nothing is flushed, so other pending changes stay pending.
      *
      * @param callable(TwoFactor): (array<string, string>|null) $check
@@ -175,25 +147,34 @@ class TwoFactorService
      */
     public function removeChecked(int|string $userId, callable $check): ?array
     {
-        $ids = $this->idsOf($userId);
-        if ([] === $ids) {
+        $twoFactor = $this->rowFor($userId);
+        if (null === $twoFactor) {
             return null;
         }
 
-        return $this->em->getConnection()->transactional(function () use ($ids, $check): ?array {
-            $rows = array_values(array_filter(array_map($this->locked(...), $ids)));
-            $confirmed = array_values(array_filter($rows, static fn (TwoFactor $row): bool => $row->isConfirmed()));
-            $errors = [] !== $confirmed ? $check($confirmed[0]) : null;
+        return $this->em->getConnection()->transactional(function () use ($twoFactor, $check): ?array {
+            $id = $twoFactor->getId();
+            $current = $this->locked($id);
+            if (null === $current) {
+                return null;
+            }
+            $errors = $current['isEnabled'] ? $check($twoFactor) : null;
             if (null !== $errors) {
                 return $errors;
             }
 
-            // Before the deletes: after a rollback they are read anew.
-            array_walk($rows, fn (TwoFactor $row) => $this->em->detach($row));
-            foreach ($rows as $row) {
-                if (!$this->deleteAsRead($row)) {
-                    throw new \RuntimeException('Two-factor authentication could not be disabled: the enrolment has changed.');
-                }
+            // Before the delete: after a rollback it is read anew.
+            $this->em->detach($twoFactor);
+            $deleted = $this->em->createQueryBuilder()
+                ->delete(TwoFactor::class, 't')
+                ->where('t.id = :id')
+                ->andWhere('t.isEnabled = :enabled')
+                ->setParameter('id', $id)
+                ->setParameter('enabled', $current['isEnabled'], Types::BOOLEAN)
+                ->getQuery()
+                ->execute();
+            if (1 !== $deleted) {
+                throw new \RuntimeException('Two-factor authentication could not be disabled: the enrolment has changed.');
             }
 
             return null;
@@ -245,32 +226,22 @@ class TwoFactorService
         return max(1, (int) ($resetAt[0] ?? 0) - $now);
     }
 
-    /**
-     * The IDs of the user's rows, by a plain read. It comes before the
-     * transaction: on SQLite one that reads before it writes fails instead of
-     * waiting for its turn, and on MySQL it would fix an older snapshot.
-     *
-     * @return list<int>
-     */
-    private function idsOf(int|string $userId): array
+    /** The user's enrolment, confirmed or pending; one at most. */
+    private function rowFor(int|string $userId): ?TwoFactor
     {
-        return array_map('intval', $this->em->createQueryBuilder()
-            ->select('t.id')
-            ->from(TwoFactor::class, 't')
-            ->where('t.userId = :userId')
-            ->setParameter('userId', $userId, UserIdType::NAME)
-            ->orderBy('t.id', 'ASC')
-            ->getQuery()
-            ->getSingleColumnResult());
+        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId]);
     }
 
     /**
-     * The row as it is now, held until the transaction ends, whatever this
-     * request has loaded before; null when it is gone. SQLite has no row
-     * locks, so a write that changes nothing comes first. By ID: on MySQL a
-     * search by user also locks the gap, which stops first setups of others.
+     * The fields of the row as it is now, held until the transaction ends;
+     * null when it is gone. An array, so an entity the host has changed is not
+     * overwritten. SQLite has no row locks, and there a transaction that reads
+     * first fails instead of waiting, so a write that changes nothing comes
+     * first.
+     *
+     * @return array<string, mixed>|null
      */
-    private function locked(?int $id): ?TwoFactor
+    private function locked(?int $id): ?array
     {
         $this->em->createQueryBuilder()
             ->update(TwoFactor::class, 't')
@@ -286,59 +257,55 @@ class TwoFactorService
             ->where('t.id = :id')
             ->setParameter('id', $id)
             ->getQuery()
-            ->setHint(Query::HINT_REFRESH, true)
             ->setLockMode(LockMode::PESSIMISTIC_WRITE)
-            ->getResult()[0] ?? null;
+            ->getArrayResult()[0] ?? null;
     }
 
     /**
      * Store the fields `$use` returns for the enrolment as it is now, under
-     * the lock; false when that is null, or when the enrolment is gone or was
-     * confirmed since it was read. So of two requests with the same code one
-     * succeeds, and two with different codes both do. Nothing is flushed, so
-     * other pending changes stay pending.
+     * the lock; false when that is null, or when the enrolment was removed,
+     * confirmed or replaced since it was read. So of two requests with the
+     * same code one succeeds, and two with different codes both do. Nothing is
+     * flushed, and only the stored fields change in the entity, so other
+     * pending changes stay pending.
      *
-     * @param callable(TwoFactor): (array<string, mixed>|null) $use
+     * @param callable(array<string, mixed>): (array<string, mixed>|null) $use
      */
     private function useLocked(TwoFactor $twoFactor, callable $use): bool
     {
-        $confirmed = $twoFactor->isConfirmed();
-
-        return $this->em->getConnection()->transactional(function () use ($twoFactor, $confirmed, $use): bool {
+        return $this->em->getConnection()->transactional(function () use ($twoFactor, $use): bool {
             $current = $this->locked($twoFactor->getId());
-            $new = $current?->isConfirmed() === $confirmed ? $use($current) : null;
+            if (null === $current || $current['isEnabled'] !== $twoFactor->isConfirmed() || $current['sealedSecret'] !== $twoFactor->getSealedSecret()) {
+                return false;
+            }
+            $new = $use($current);
             if (null === $new) {
                 return false;
             }
 
+            $new['updatedAt'] = new \DateTimeImmutable();
             $update = $this->em->createQueryBuilder()
                 ->update(TwoFactor::class, 't')
                 ->where('t.id = :id')
-                ->setParameter('id', $current->getId());
-            foreach ($new + ['updatedAt' => new \DateTimeImmutable()] as $field => $value) {
+                ->setParameter('id', $twoFactor->getId());
+            foreach ($new as $field => $value) {
                 $update->set('t.'.$field, ':'.$field)->setParameter($field, $value);
             }
             if (1 !== $update->getQuery()->execute()) {
-                $this->em->detach($current);
-
                 return false;
             }
-            $this->em->refresh($current);
+
+            // In the entity too, as saved values: a later flush must not write them again.
+            $managed = $this->em->contains($twoFactor);
+            foreach ($new as $field => $value) {
+                $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($twoFactor, $field, $value);
+                if ($managed) {
+                    $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($twoFactor), $field, $value);
+                }
+            }
 
             return true;
         });
-    }
-
-    private function deleteAsRead(TwoFactor $row): bool
-    {
-        return 1 === $this->em->createQueryBuilder()
-            ->delete(TwoFactor::class, 't')
-            ->where('t.id = :id')
-            ->andWhere('t.isEnabled = :enabled')
-            ->setParameter('id', $row->getId())
-            ->setParameter('enabled', $row->isConfirmed(), Types::BOOLEAN)
-            ->getQuery()
-            ->execute();
     }
 
     public function confirmedFor(int|string|null $userId): ?TwoFactor
@@ -347,7 +314,7 @@ class TwoFactorService
             return null;
         }
 
-        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => true], ['id' => 'ASC']);
+        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => true]);
     }
 
     public function pendingFor(int|string|null $userId): ?TwoFactor
@@ -356,7 +323,7 @@ class TwoFactorService
             return null;
         }
 
-        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => false], ['id' => 'DESC']);
+        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => false]);
     }
 
     /** Whether the code is valid for the secret right now (no replay check). */
@@ -378,14 +345,14 @@ class TwoFactorService
             return false;
         }
 
-        return $this->useLocked($twoFactor, function (TwoFactor $current) use ($code): ?array {
-            $secret = $this->secretOf($current);
-            if (null === $secret) {
-                return null;
-            }
+        $secret = $this->secretOf($twoFactor);
+        if (null === $secret) {
+            return false;
+        }
 
+        return $this->useLocked($twoFactor, function (array $current) use ($secret, $code): ?array {
             // 0, not null: with null the library returns true instead of the step.
-            $step = $this->google2fa->verifyKeyNewer($secret, $code, $current->getLastUsedStep() ?? 0, self::WINDOW);
+            $step = $this->google2fa->verifyKeyNewer($secret, $code, (int) $current['lastUsedStep'], self::WINDOW);
 
             return \is_int($step) ? ['lastUsedStep' => $step] : null;
         });
@@ -399,8 +366,8 @@ class TwoFactorService
             return false;
         }
 
-        return $this->useLocked($twoFactor, function (TwoFactor $current) use ($code): ?array {
-            $codes = $this->recoveryCodesOf($current);
+        return $this->useLocked($twoFactor, function (array $current) use ($code): ?array {
+            $codes = $this->openRecoveryCodes($current['sealedRecoveryCodes']);
             foreach ($codes as $index => $candidate) {
                 if (hash_equals(strtoupper($candidate), $code)) {
                     unset($codes[$index]);
@@ -423,7 +390,15 @@ class TwoFactorService
      */
     public function recoveryCodesOf(TwoFactor $twoFactor): array
     {
-        $json = $this->sealer->open($twoFactor->getSealedRecoveryCodes(), self::RECOVERY_CONTEXT);
+        return $this->openRecoveryCodes($twoFactor->getSealedRecoveryCodes());
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function openRecoveryCodes(?string $sealed): array
+    {
+        $json = $this->sealer->open($sealed, self::RECOVERY_CONTEXT);
         if (null === $json) {
             return [];
         }
@@ -449,19 +424,6 @@ class TwoFactorService
             // The settings table may not exist yet.
             return $this->required;
         }
-    }
-
-    private function storeSecret(TwoFactor $twoFactor, string $secret): void
-    {
-        $twoFactor->setSealedSecret($this->sealer->seal($secret, self::SECRET_CONTEXT));
-    }
-
-    /**
-     * @param list<string> $codes
-     */
-    private function storeRecoveryCodes(TwoFactor $twoFactor, array $codes): void
-    {
-        $twoFactor->setSealedRecoveryCodes($this->sealRecoveryCodes($codes));
     }
 
     /**

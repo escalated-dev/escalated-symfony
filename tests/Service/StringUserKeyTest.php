@@ -134,7 +134,7 @@ class StringUserKeyTest extends TestCase
     public function testTwoFactorAcceptsAUuidUserKey(): void
     {
         $repository = $this->createMock(EntityRepository::class);
-        $repository->expects($this->exactly(3))->method('findOneBy')
+        $repository->expects($this->exactly(2))->method('findOneBy')
             ->with($this->callback(static fn (array $criteria): bool => self::UUID === $criteria['userId']))
             ->willReturn(null);
         $persisted = [];
@@ -143,10 +143,6 @@ class StringUserKeyTest extends TestCase
         $em->method('persist')->willReturnCallback(static function (object $entity) use (&$persisted): void {
             $persisted[] = $entity;
         });
-        $repository->method('findBy')->willReturn([]);
-        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
-        $connection->method('transactional')->willReturnCallback(static fn (callable $func): mixed => $func($connection));
-        $em->method('getConnection')->willReturn($connection);
         // Nothing is locked for a user without rows.
         $em->expects($this->never())->method('createQueryBuilder');
         $service = new TwoFactorService($em, new \Escalated\Symfony\Security\SecretSealer('test-secret'));

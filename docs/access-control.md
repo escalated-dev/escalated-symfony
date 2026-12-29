@@ -160,7 +160,8 @@ the user's enrolment so they can set it up again.
    `escalated_two_factors.last_used_step` and stores recovery codes encrypted;
    it removes enrolment rows written by the old, unrouted `TwoFactorService`,
    which could never verify a real authenticator code; `Version20261228000001`
-   adds `attempts` and `attempts_reset_at` for the limit).
+   adds `attempts` and `attempts_reset_at` for the limit and keeps one row per
+   user: the confirmed one, else the newest unfinished setup).
 2. Set `escalated.access.two_factor: true` or `ESCALATED_TWO_FACTOR=true`, and
    clear the cache.
 3. Only after telling staff, require it if you want to.

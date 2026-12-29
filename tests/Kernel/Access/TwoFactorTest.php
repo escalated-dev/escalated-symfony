@@ -1338,6 +1338,58 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertSame($secret, $this->service()->secretOf($pending));
     }
 
+    /** The service answers with a copy when the managed enrolment has an unsaved change. */
+    public function testAChangeThroughACopyReachesTheManagedEnrolment(): void
+    {
+        $this->boot();
+        $em = static::entityManager();
+        $id = (int) $this->agent->getId();
+        $secret = $this->service()->begin($id)['secret'];
+        $managed = $this->service()->pendingFor($id);
+        self::assertNotNull($managed);
+        $managed->setLastUsedStep(1)->setMethod('host');
+        $copy = $this->service()->pendingFor($id);
+        self::assertNotNull($copy);
+        self::assertNotSame($managed, $copy);
+
+        self::assertTrue($this->service()->confirm($copy, $this->code($secret)));
+        self::assertTrue($managed->isConfirmed());
+
+        $em->flush();
+        $em->clear();
+        $stored = $this->enrolment($this->agent);
+        self::assertTrue($stored?->isConfirmed());
+        self::assertSame('host', $stored->getMethod(), 'the change of the host is still saved');
+    }
+
+    /** A code used through a copy, in a removal that is refused after all. */
+    public function testARefusedRemovalOfACopyLeavesTheManagedEnrolment(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $em = static::entityManager();
+        $managed = $this->enrolment($this->agent);
+        self::assertNotNull($managed);
+        $managed->setLastUsedStep(123);
+        $copy = $this->service()->confirmedFor((int) $this->agent->getId());
+        self::assertNotNull($copy);
+        self::assertNotSame($managed, $copy);
+
+        $this->service()->removeChecked($copy, function (TwoFactor $confirmed): array {
+            self::assertTrue($this->service()->useRecoveryCode($confirmed, $this->codes[0]));
+
+            return ['code' => 'Refused.'];
+        });
+
+        self::assertCount(8, $this->service()->recoveryCodesOf($managed));
+        $em->flush();
+        $em->clear();
+        $stored = $this->enrolment($this->agent);
+        self::assertNotNull($stored);
+        self::assertCount(8, $this->service()->recoveryCodesOf($stored));
+        self::assertSame(123, $stored->getLastUsedStep());
+    }
+
     /** The host cannot commit it, so the code would work again. */
     public function testNoCodeIsAcceptedInATransactionThatCanOnlyBeRolledBack(): void
     {

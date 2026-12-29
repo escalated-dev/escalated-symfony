@@ -302,8 +302,8 @@ class TwoFactorService
      */
     public function removeChecked(TwoFactor $twoFactor, callable $check): ?array
     {
-        $before = clone $twoFactor;
-        $saved = $this->em->getUnitOfWork()->getOriginalEntityData($twoFactor);
+        $unitOfWork = $this->em->getUnitOfWork();
+        $before = array_map(static fn (TwoFactor $entity): array => [$entity, clone $entity, $unitOfWork->getOriginalEntityData($entity)], $this->entitiesOf($twoFactor));
         $refused = null;
         try {
             $errors = $this->transactional(function () use ($twoFactor, $check, &$refused): ?array {
@@ -328,11 +328,12 @@ class TwoFactorService
         } catch (\Throwable $e) {
             // A code that `$check` accepted is not used up after all. What the host changed stays pending.
             $metadata = $this->em->getClassMetadata(TwoFactor::class);
-            foreach (['lastUsedStep', 'sealedRecoveryCodes', 'updatedAt'] as $field) {
-                $value = $metadata->getFieldValue($before, $field);
-                if ($value !== $metadata->getFieldValue($twoFactor, $field)) {
-                    $this->setStored($twoFactor, [$field => $saved[$field] ?? null]);
-                    $metadata->setFieldValue($twoFactor, $field, $value);
+            foreach ($before as [$entity, $was, $saved]) {
+                foreach (['lastUsedStep', 'sealedRecoveryCodes', 'updatedAt'] as $field) {
+                    $value = $metadata->getFieldValue($was, $field);
+                    if ($value !== $metadata->getFieldValue($entity, $field)) {
+                        $this->setField($entity, $field, $value, $saved[$field] ?? null);
+                    }
                 }
             }
 
@@ -587,13 +588,31 @@ class TwoFactorService
      */
     private function setStored(TwoFactor $twoFactor, array $values): void
     {
-        $managed = $this->em->contains($twoFactor);
-        foreach ($values as $field => $value) {
-            $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($twoFactor, $field, $value);
-            if ($managed) {
-                $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($twoFactor), $field, $value);
+        foreach ($this->entitiesOf($twoFactor) as $entity) {
+            foreach ($values as $field => $value) {
+                $this->setField($entity, $field, $value, $value);
             }
         }
+    }
+
+    private function setField(TwoFactor $entity, string $field, mixed $value, mixed $saved): void
+    {
+        $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($entity, $field, $value);
+        if ($this->em->contains($entity)) {
+            $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($entity), $field, $saved);
+        }
+    }
+
+    /**
+     * The enrolment, and the one the entity manager has of it when find() gave a copy.
+     *
+     * @return list<TwoFactor>
+     */
+    private function entitiesOf(TwoFactor $twoFactor): array
+    {
+        $managed = $this->em->getUnitOfWork()->tryGetById($twoFactor->getId(), TwoFactor::class);
+
+        return $managed instanceof TwoFactor && $managed !== $twoFactor ? [$twoFactor, $managed] : [$twoFactor];
     }
 
     public function confirmedFor(int|string|null $userId): ?TwoFactor

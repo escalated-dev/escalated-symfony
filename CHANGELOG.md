@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Security
+
+- The chat widget keeps only known-safe HTML elements and attributes in replies and knowledge base articles. The bundle is built from `@escalated-dev/escalated` 0.12.16.
+
 ### Fixed
 
 - Read the SES S3 settings (`ESCALATED_SES_S3_*`, `AWS_*`) from `.env` as well as the process environment. Log a warning when SES stores a message in S3 but no bucket is configured, or the notification names a different bucket.

@@ -31,6 +31,7 @@ use Escalated\Symfony\Service\TwoFactorService;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
 use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -1254,8 +1255,13 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** SQLite cannot commit while another connection is reading. */
-    public function testACommitRefusedForAReaderIsAnsweredWithTryAgain(): void
+    #[TestWith(['pdo_sqlite'])]
+    #[TestWith(['sqlite3'])]
+    public function testACommitRefusedForAReaderIsAnsweredWithTryAgain(string $driver): void
     {
+        if (!\extension_loaded($driver)) {
+            self::markTestSkipped($driver.' is not installed.');
+        }
         $this->boot();
         if (!$this->onSqlite()) {
             self::markTestSkipped('SQLite only.');
@@ -1264,7 +1270,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $em = static::entityManager();
         $file = sys_get_temp_dir().'/escalated-two-factor-'.bin2hex(random_bytes(6)).'.db';
         $em->getConnection()->executeStatement("VACUUM INTO '{$file}'");
-        $host = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => $file], $em->getConnection()->getConfiguration());
+        $host = DriverManager::getConnection(['driver' => $driver, 'path' => $file], $em->getConnection()->getConfiguration());
         $sealer = static::getContainer()->get(SecretSealer::class);
         \assert($sealer instanceof SecretSealer);
         $service = new TwoFactorService(new EntityManager($host, $em->getConfiguration(), $em->getEventManager()), $sealer);
@@ -1281,7 +1287,15 @@ final class TwoFactorTest extends EscalatedWebTestCase
                 self::fail('The code was accepted.');
             } catch (ServiceUnavailableHttpException) {
             }
+            self::assertCount(8, $service->recoveryCodesOf($enrolment));
+            try {
+                $service->begin((int) $this->admin->getId());
+                self::fail('The setup was stored.');
+            } catch (ServiceUnavailableHttpException) {
+            }
             $rows->closeCursor();
+            self::assertNull($service->pendingFor((int) $this->admin->getId()));
+            $service->begin((int) $this->admin->getId());
             self::assertTrue($service->useRecoveryCode($enrolment, $this->codes[0]), 'the code was not used up');
         } finally {
             $rows = $reader = null;

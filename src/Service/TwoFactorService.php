@@ -156,7 +156,7 @@ class TwoFactorService
         $connection = $this->em->getConnection();
         if (!$connection->isTransactionActive()) {
             // A transaction, as the driver options may turn off the commit of a single statement.
-            $connection->transactional(fn (): int => (int) $connection->insert($this->table(TwoFactor::class), $values, $types));
+            $this->transactional(fn (): int => (int) $connection->insert($this->table(TwoFactor::class), $values, $types));
 
             return;
         }
@@ -188,17 +188,38 @@ class TwoFactorService
     private function transactional(callable $do): mixed
     {
         $connection = $this->em->getConnection();
-        $native = $connection->getNativeConnection();
-        $wasOpen = $native instanceof \PDO && $native->inTransaction();
+        $began = false;
         try {
-            return $connection->transactional($do(...));
+            return $connection->transactional(static function () use ($do, &$began): mixed {
+                $began = true;
+
+                return $do();
+            });
         } catch (\Throwable $e) {
             // SQLite keeps a transaction open that it could not commit, and DBAL takes it for ended.
-            if ($native instanceof \PDO && !$wasOpen && $native->inTransaction()) {
-                $native->rollBack();
+            if ($began && !$connection->isTransactionActive() && $connection->getDatabasePlatform() instanceof SQLitePlatform) {
+                self::endOnSqlite($connection);
             }
 
             throw self::tryAgain($e);
+        }
+    }
+
+    private static function endOnSqlite(Connection $connection): void
+    {
+        $native = $connection->getNativeConnection();
+        if ($native instanceof \PDO) {
+            // PDO keeps count of it too.
+            if ($native->inTransaction()) {
+                $native->rollBack();
+            }
+
+            return;
+        }
+        try {
+            $connection->executeStatement('ROLLBACK');
+        } catch (DriverException) {
+            // It had ended.
         }
     }
 
@@ -472,14 +493,11 @@ class TwoFactorService
      */
     private function useLocked(TwoFactor $twoFactor, callable $use): bool
     {
-        return $this->transactional(function () use ($twoFactor, $use): bool {
+        $new = $this->transactional(function () use ($twoFactor, $use): ?array {
             $current = $this->locked($twoFactor->getId());
-            if (null === $current || !self::isAsRead($twoFactor, $current)) {
-                return false;
-            }
-            $new = $use($current);
+            $new = null !== $current && self::isAsRead($twoFactor, $current) ? $use($current) : null;
             if (null === $new) {
-                return false;
+                return null;
             }
 
             $new['updatedAt'] = new \DateTimeImmutable();
@@ -490,21 +508,23 @@ class TwoFactorService
             foreach ($new as $field => $value) {
                 $update->set('t.'.$field, ':'.$field)->setParameter($field, $value);
             }
-            if (1 !== $update->getQuery()->execute()) {
-                return false;
-            }
 
-            // In the entity too, as saved values: a later flush must not write them again.
-            $managed = $this->em->contains($twoFactor);
-            foreach ($new as $field => $value) {
-                $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($twoFactor, $field, $value);
-                if ($managed) {
-                    $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($twoFactor), $field, $value);
-                }
-            }
-
-            return true;
+            return 1 === $update->getQuery()->execute() ? $new : null;
         });
+        if (null === $new) {
+            return false;
+        }
+
+        // Stored, so in the entity too, as saved values: a later flush must not write them again.
+        $managed = $this->em->contains($twoFactor);
+        foreach ($new as $field => $value) {
+            $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($twoFactor, $field, $value);
+            if ($managed) {
+                $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($twoFactor), $field, $value);
+            }
+        }
+
+        return true;
     }
 
     public function confirmedFor(int|string|null $userId): ?TwoFactor

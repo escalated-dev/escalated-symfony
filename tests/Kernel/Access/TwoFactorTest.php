@@ -997,6 +997,36 @@ final class TwoFactorTest extends EscalatedWebTestCase
         yield ['SERIALIZABLE'];
     }
 
+    /** A trigger can skip a row without an error. */
+    public function testAnAttemptThatIsNotStoredIsNotTakenForCounted(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $connection = static::entityManager()->getConnection();
+        $platform = $connection->getDatabasePlatform();
+        if ($platform instanceof AbstractMySQLPlatform) {
+            self::markTestSkipped('A trigger of MySQL cannot skip a row.');
+        }
+        if ($platform instanceof PostgreSQLPlatform) {
+            $connection->executeStatement('CREATE FUNCTION test_skip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$');
+        }
+        $connection->executeStatement('CREATE TRIGGER test_skip BEFORE INSERT ON escalated_two_factor_attempts FOR EACH ROW '
+            .($platform instanceof PostgreSQLPlatform ? 'EXECUTE FUNCTION test_skip()' : 'BEGIN SELECT RAISE(IGNORE); END'));
+
+        try {
+            $this->service()->countAttempt($enrolment);
+            self::fail('The attempt was taken for counted.');
+        } catch (ServiceUnavailableHttpException) {
+            self::assertSame(0, $this->storedAttempts());
+        } finally {
+            if ($platform instanceof PostgreSQLPlatform) {
+                $connection->executeStatement('DROP FUNCTION test_skip CASCADE');
+            }
+        }
+    }
+
     /** Of two first attempts, the second may find the row that the first has just stored. */
     public function testAFirstAttemptStoredMeanwhileIsNotTakenForTheLimit(): void
     {

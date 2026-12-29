@@ -165,7 +165,9 @@ class TwoFactorService
             $types[$column] = $metadata->getTypeOfField($field);
         }
 
-        $this->em->getConnection()->insert($this->table(TwoFactor::class), $values, $types);
+        if (1 !== (int) $this->em->getConnection()->insert($this->table(TwoFactor::class), $values, $types)) {
+            throw new \RuntimeException('The two-factor setup was not stored.');
+        }
     }
 
     /**
@@ -477,9 +479,10 @@ class TwoFactorService
         $resetAt = static fn (): mixed => $connection->fetchOne("SELECT reset_at FROM {$table} WHERE user_key = ?", [$userKey]);
         if (false === $resetAt()) {
             try {
-                $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW]);
+                $stored = $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW]);
 
-                return null;
+                // A trigger can skip the row without an error.
+                return 1 === (int) $stored ? null : throw new \RuntimeException('The first attempt was not stored.');
             } catch (UniqueConstraintViolationException) {
             }
         }

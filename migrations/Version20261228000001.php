@@ -32,7 +32,9 @@ final class Version20261228000001 extends PrefixedMigration
 
         // Runs before the schema changes below. MySQL needs the inner derived table.
         // By the exact key too, as this SQL may run later than the check: then the unique index fails.
-        $this->addSql("DELETE FROM {$name} WHERE id NOT IN (SELECT keep_id FROM (SELECT COALESCE(MIN(CASE WHEN is_enabled THEN id END), MAX(id)) AS keep_id FROM {$name} GROUP BY {$exact}) kept)");
+        $delete = "DELETE FROM {$name} WHERE id NOT IN (SELECT keep_id FROM (SELECT COALESCE(MIN(CASE WHEN is_enabled THEN id END), MAX(id)) AS keep_id FROM {$name} GROUP BY {$exact}) kept)";
+        // PostgreSQL chooses the rows before it waits for one, and would delete a setup confirmed meanwhile.
+        $this->addSql($this->platform instanceof PostgreSQLPlatform ? "DO \$\$ BEGIN LOCK TABLE {$name} IN ACCESS EXCLUSIVE MODE; {$delete}; END \$\$" : $delete);
 
         $table = $schema->getTable($name);
         // MySQL keeps the steps of a run that failed, so each may be done already.

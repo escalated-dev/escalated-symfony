@@ -484,14 +484,14 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         self::assertFalse($this->service()->useRecoveryCode($twoFactor, 'wrong'));
         self::assertFalse($this->service()->verifyAndConsume($twoFactor, $this->wrongCode($secret)));
-        self::assertSame(['code' => 'no'], $this->service()->removeChecked($userId, static fn (): array => ['code' => 'no']));
+        self::assertSame(['code' => 'no'], $this->service()->removeChecked($twoFactor, static fn (): array => ['code' => 'no']));
         self::assertSame('before', $saved(), 'refused');
 
         self::assertTrue($this->service()->useRecoveryCode($twoFactor, $this->codes[0]));
         self::assertTrue($this->service()->verifyAndConsume($twoFactor, $this->code($secret)));
         self::assertSame(\array_slice($this->codes, 1), $this->service()->recoveryCodesOf($twoFactor));
         self::assertNotNull($twoFactor->getLastUsedStep());
-        self::assertNull($this->service()->removeChecked($userId, static fn (): ?array => null));
+        self::assertNull($this->service()->removeChecked($twoFactor, static fn (): ?array => null));
         self::assertSame('before', $saved(), 'accepted');
 
         $em->flush();
@@ -513,7 +513,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         self::assertFalse($this->service()->useRecoveryCode($twoFactor, 'wrong'));
         self::assertFalse($this->service()->verifyAndConsume($twoFactor, $this->wrongCode($secret)));
-        self::assertSame(['code' => 'no'], $this->service()->removeChecked($twoFactor->getUserId(), static fn (): array => ['code' => 'no']));
+        self::assertSame(['code' => 'no'], $this->service()->removeChecked($twoFactor, static fn (): array => ['code' => 'no']));
         self::assertSame('host', $twoFactor->getMethod(), 'refused');
         self::assertTrue($this->service()->useRecoveryCode($twoFactor, $this->codes[0]));
         self::assertTrue($this->service()->verifyAndConsume($twoFactor, $this->code($secret)));
@@ -619,9 +619,11 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->enrol($this->agent);
         $connection = static::entityManager()->getConnection();
         $before = $connection->fetchAllAssociative('SELECT * FROM escalated_two_factors');
+        $twoFactor = $this->enrolment($this->agent);
+        self::assertNotNull($twoFactor);
 
         try {
-            $this->service()->removeChecked((int) $this->agent->getId(), function (TwoFactor $confirmed) use ($connection): ?array {
+            $this->service()->removeChecked($twoFactor, function (TwoFactor $confirmed) use ($connection): ?array {
                 self::assertTrue($this->service()->useRecoveryCode($confirmed, $this->codes[0]));
                 $connection->executeStatement('UPDATE escalated_two_factors SET is_enabled = false');
 
@@ -640,11 +642,12 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->boot();
         $userId = (int) $this->agent->getId();
         $this->service()->begin($userId);
-        self::assertFalse($this->service()->pendingFor($userId)?->isConfirmed());
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
         // Another request confirms it; the entity loaded here is out of date.
         static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
 
-        self::assertSame(['code' => TwoFactorService::CHANGED], $this->service()->removeChecked($userId, static fn (TwoFactor $confirmed): ?array => null));
+        self::assertSame(['code' => TwoFactorService::CHANGED], $this->service()->removeChecked($pending, static fn (TwoFactor $confirmed): ?array => null));
         static::entityManager()->clear();
         self::assertNotNull($this->enrolment($this->agent));
     }
@@ -671,7 +674,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $secret = $service->begin($userId)['secret'];
         $service->meanwhile = fn () => $this->asAnotherRequest(static function (TwoFactorService $service, TwoFactor $other) use ($meanwhile, $userId): void {
             match ($meanwhile) {
-                'removed' => $service->removeChecked($userId, static fn (): array => ['code' => 'needed']),
+                'removed' => $service->removeChecked($other, static fn (): array => ['code' => 'needed']),
                 'replaced' => $service->begin($userId),
                 'confirmed' => self::assertTrue($service->confirm($other)),
             };
@@ -921,6 +924,122 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertResponseRedirects(self::DASHBOARD);
     }
 
+    /** The host rolls each request back; the pool keeps the count. */
+    #[DataProvider('codeRoutes')]
+    public function testAttemptsAreLimitedWhenTheHostRollsBack(string $route): void
+    {
+        $this->bootWithPool();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        if (self::CHALLENGE !== $route) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+            self::assertResponseRedirects(self::DASHBOARD);
+        }
+        $this->beginBeforeTheController();
+
+        for ($i = 0; $i < 6; ++$i) {
+            $this->client->request('POST', $route, ['recovery_code' => 'wrong']);
+            self::assertResponseStatusCodeSame($i < 5 ? 303 : 429);
+            $this->rollBack();
+        }
+        self::assertGreaterThan(0, (int) $this->client->getResponse()->headers->get('Retry-After'));
+        self::assertLessThanOrEqual(60, (int) $this->client->getResponse()->headers->get('Retry-After'));
+        $this->client->request('POST', $route, ['recovery_code' => $this->codes[1]]);
+        self::assertResponseStatusCodeSame(429);
+        $this->rollBack();
+    }
+
+    /** Neither count would survive, so the code is not checked. */
+    #[DataProvider('codeRoutes')]
+    public function testACodeIsRefusedWhenTheHostMayRollBackAndThePoolStoresNothing(string $route): void
+    {
+        $this->bootWithPool(new class extends NullAdapter {
+            public function reset(): void
+            {
+            }
+        });
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        if (self::CHALLENGE !== $route) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+            self::assertResponseRedirects(self::DASHBOARD);
+        }
+        $before = $this->storedRecoveryCodes();
+        $this->beginBeforeTheController();
+
+        $this->client->request('POST', $route, ['recovery_code' => $this->codes[1]]);
+        self::assertResponseStatusCodeSame(503);
+        self::assertSame($before, $this->storedRecoveryCodes());
+        $this->rollBack();
+        self::assertTrue($this->enrolment($this->agent)?->isConfirmed());
+    }
+
+    /** The rollback gives the code back, so the session must not keep the pass. */
+    public function testAPassIsNotKeptWhenTheRequestFails(): void
+    {
+        $this->bootWithPool();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $before = $this->storedRecoveryCodes();
+        $this->beginBeforeTheController();
+        $fail = true;
+        static::getContainer()->get('event_dispatcher')->addListener('kernel.response', static function () use (&$fail): void {
+            if ($fail) {
+                $fail = false;
+                throw new \RuntimeException('The host failed.');
+            }
+        });
+
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseStatusCodeSame(500);
+        self::assertFalse($fail);
+        $this->rollBack();
+        self::assertSame($before, $this->storedRecoveryCodes());
+        self::assertFalse(TwoFactorSession::passed($this->client->getRequest()->getSession(), (int) $this->agent->getId()));
+        $this->client->request('GET', self::DASHBOARD);
+        self::assertResponseRedirects(self::CHALLENGE);
+        $this->rollBack();
+    }
+
+    /** The enrolment is removed and a new setup started after the attempt was counted. */
+    public function testASetupThatReplacedTheEnrolmentIsNotRemoved(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $service = new class(static::entityManager(), static::getContainer()->get(SecretSealer::class), static::getContainer()->get(AccessFeatures::class)) extends TwoFactorService {
+            public ?\Closure $meanwhile = null;
+
+            public function countAttempt(TwoFactor $confirmed): ?int
+            {
+                $wait = parent::countAttempt($confirmed);
+                ($this->meanwhile ?? static fn () => null)();
+
+                return $wait;
+            }
+        };
+        static::getContainer()->set(TwoFactorService::class, $service);
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseRedirects(self::DASHBOARD);
+        $newest = '';
+        $service->meanwhile = function () use ($userId, &$newest): void {
+            $this->asAnotherRequest(static function (TwoFactorService $other) use ($userId, &$newest): void {
+                $other->remove($userId);
+                $newest = $other->begin($userId)['secret'];
+            });
+        };
+
+        $this->client->request('POST', self::ENROL.'/disable', ['recovery_code' => $this->codes[1]]);
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame([['code' => TwoFactorService::CHANGED]], $this->flash('errors'));
+        self::assertSame([], $this->flash('success'));
+        static::entityManager()->clear();
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
+        self::assertSame($newest, $this->service()->secretOf($pending));
+    }
+
     /** A setup confirmed after the read that decided on the count. */
     #[DataProvider('codeRoutes')]
     public function testACodeIsNotCheckedWithoutACount(string $route, int $reads): void
@@ -928,17 +1047,30 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->boot();
         $service = new class(static::entityManager(), static::getContainer()->get(SecretSealer::class), static::getContainer()->get(AccessFeatures::class)) extends TwoFactorService {
             public int $reads = 0;
+            public ?\Closure $meanwhile = null;
 
             public function confirmedFor(int|string|null $userId): ?TwoFactor
             {
-                $confirmed = parent::confirmedFor($userId);
+                return $this->read(parent::confirmedFor($userId));
+            }
+
+            public function enrolmentFor(int|string $userId): ?TwoFactor
+            {
+                return $this->read(parent::enrolmentFor($userId));
+            }
+
+            private function read(?TwoFactor $twoFactor): ?TwoFactor
+            {
                 if (0 === --$this->reads) {
-                    $this->confirm($this->pendingFor($userId) ?? throw new \LogicException('No pending setup.'));
+                    ($this->meanwhile ?? throw new \LogicException('Nothing to run.'))();
                 }
 
-                return $confirmed;
+                return $twoFactor;
             }
         };
+        $service->meanwhile = fn () => $this->asAnotherRequest(static function (TwoFactorService $service, TwoFactor $other): void {
+            self::assertTrue($service->confirm($other));
+        });
         static::getContainer()->set(TwoFactorService::class, $service);
         $secret = $service->begin((int) $this->agent->getId())['secret'];
         $this->client->loginUser($this->agent);
@@ -1114,6 +1246,37 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $seeder = static::getContainer()->get(PermissionSeeder::class);
         \assert($seeder instanceof PermissionSeeder);
         $seeder->seed();
+    }
+
+    /** With a guest rate limit pool of this test's own, empty. */
+    private function bootWithPool(?NullAdapter $pool = null): void
+    {
+        $this->boot(['access' => ['two_factor' => true], 'guest_rate_limit' => ['cache_pool' => 'test.attempts_pool']], [
+            'framework' => ['cache' => ['pools' => ['test.attempts_pool' => ['adapter' => 'cache.adapter.filesystem']]]],
+        ]);
+        if (null !== $pool) {
+            static::getContainer()->set('test.attempts_pool', $pool);
+        } else {
+            static::getContainer()->get('test.attempts_pool')->clear();
+        }
+    }
+
+    /** A host that runs its controllers in a transaction; {@see rollBack()} ends it. */
+    private function beginBeforeTheController(): void
+    {
+        $connection = static::entityManager()->getConnection();
+        static::getContainer()->get('event_dispatcher')->addListener('kernel.controller_arguments', static function () use ($connection): void {
+            $connection->beginTransaction();
+        });
+    }
+
+    private function rollBack(): void
+    {
+        $connection = static::entityManager()->getConnection();
+        while ($connection->isTransactionActive()) {
+            $connection->rollBack();
+        }
+        static::entityManager()->clear();
     }
 
     /**

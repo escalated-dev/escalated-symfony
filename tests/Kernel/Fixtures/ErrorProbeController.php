@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Fixtures;
 
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
@@ -17,8 +19,12 @@ use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
  */
 final class ErrorProbeController
 {
-    public function thrown(int $status): Response
+    public function thrown(int $status, Request $request): Response
     {
+        if ([] !== $headers = $request->query->all('headers')) {
+            throw new HttpException($status, 'upstream detail', null, $headers);
+        }
+
         throw match ($status) {
             429 => new TooManyRequestsHttpException(30, 'upstream detail'),
             503 => new ServiceUnavailableHttpException(null, 'upstream detail'),

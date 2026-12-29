@@ -6,6 +6,7 @@ namespace Escalated\Symfony\EventSubscriber;
 
 use Escalated\Symfony\Rendering\UiRendererInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\HeaderBag;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
@@ -88,7 +89,7 @@ final class InertiaErrorPageSubscriber implements EventSubscriberInterface
 
         $page = $this->pageFor($event->getRequest(), $status);
         if (null !== $page) {
-            self::keepRetryAfter($page, $throwable instanceof HttpExceptionInterface ? $throwable->getHeaders()['Retry-After'] ?? null : null);
+            self::keepRetryAfter($page, $throwable instanceof HttpExceptionInterface ? (new HeaderBag($throwable->getHeaders()))->get('Retry-After') : null);
             $event->setResponse($page);
             // An HttpException's status would otherwise be applied on top.
             $event->allowCustomResponseCode();
@@ -115,10 +116,10 @@ final class InertiaErrorPageSubscriber implements EventSubscriberInterface
     }
 
     /** When to try again, for a 429 or 503. */
-    private static function keepRetryAfter(Response $page, string|int|null $retryAfter): void
+    private static function keepRetryAfter(Response $page, ?string $retryAfter): void
     {
         if (null !== $retryAfter) {
-            $page->headers->set('Retry-After', (string) $retryAfter);
+            $page->headers->set('Retry-After', $retryAfter);
         }
     }
 

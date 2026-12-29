@@ -113,6 +113,7 @@ class TwoFactorController extends AbstractController
 
         // The code just entered proves the second factor for this session.
         TwoFactorSession::markPassed($request->getSession(), $userKey);
+        $request->attributes->set(TwoFactorSubscriber::PASSED_NOW, true);
 
         $this->addFlash('success', 'Two-factor authentication enabled.');
         $this->addFlash('two_factor_confirmed', ['recovery_codes' => $this->twoFactor->recoveryCodesOf($pending)]);
@@ -126,19 +127,17 @@ class TwoFactorController extends AbstractController
     {
         $userKey = $this->staffKey();
 
-        $counted = $this->twoFactor->confirmedFor($userKey);
-        if (null !== $counted && null !== $tooMany = $this->tooManyTwoFactorAttempts($counted)) {
+        // Read once: what is counted, checked and removed is this enrolment.
+        $enrolment = $this->twoFactor->enrolmentFor($userKey);
+        if (true === $enrolment?->isConfirmed() && null !== $tooMany = $this->tooManyTwoFactorAttempts($enrolment)) {
             return $tooMany;
         }
 
         // Read before the transaction, which holds a lock.
         $submitted = self::submittedTwoFactorCode($request);
-        $errors = $this->twoFactor->removeChecked(
-            $userKey,
-            // Only the enrolment the attempt was counted on has its code checked.
-            fn (TwoFactor $confirmed): ?array => $confirmed->getId() === $counted?->getId()
-                ? $this->twoFactorCodeError($request, $confirmed, $submitted, 'Escalated: two-factor code refused, two-factor stays on')
-                : ['code' => TwoFactorService::CHANGED],
+        $errors = null === $enrolment ? null : $this->twoFactor->removeChecked(
+            $enrolment,
+            fn (TwoFactor $confirmed): ?array => $this->twoFactorCodeError($request, $confirmed, $submitted, 'Escalated: two-factor code refused, two-factor stays on'),
         );
         if (null !== $errors) {
             if (TwoFactorSubscriber::wantsJson($request)) {

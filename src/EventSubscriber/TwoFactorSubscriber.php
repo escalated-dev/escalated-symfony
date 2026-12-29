@@ -18,6 +18,7 @@ use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
@@ -37,7 +38,9 @@ use Symfony\Component\Security\Http\Event\LogoutEvent;
  *   to enrol and can reach nothing but the enrolment screen;
  * - every login and logout (the host firewall's LoginSuccessEvent and
  *   LogoutEvent, which SSO sign-in dispatches too) clears the mark, so each
- *   new sign-in is challenged.
+ *   new sign-in is challenged;
+ * - a request that enters a valid code and then fails clears it too: the host
+ *   may roll back, and then the code can be used again.
  *
  * Token API requests carry no session and are never challenged. Does nothing
  * while the switch is off.
@@ -46,6 +49,9 @@ final class TwoFactorSubscriber implements EventSubscriberInterface
 {
     /** After the feature gate (64), before the route permissions (32). */
     public const PRIORITY = 48;
+
+    /** Set on the request that marks its session as passed. */
+    public const PASSED_NOW = '_escalated_two_factor_passed';
 
     public function __construct(
         private readonly AccessFeatures $features,
@@ -60,6 +66,8 @@ final class TwoFactorSubscriber implements EventSubscriberInterface
     {
         return [
             KernelEvents::CONTROLLER => ['onController', self::PRIORITY],
+            // Before the session is saved (-1000).
+            KernelEvents::RESPONSE => ['onResponse', -900],
             LoginSuccessEvent::class => 'onLoginOrLogout',
             LogoutEvent::class => 'onLoginOrLogout',
         ];
@@ -83,6 +91,14 @@ final class TwoFactorSubscriber implements EventSubscriberInterface
         // keeps stateless firewalls (token or JWT sign-ins) session-free.
         $request = $event->getRequest();
         if ($request->hasPreviousSession()) {
+            TwoFactorSession::forget($request->getSession());
+        }
+    }
+
+    public function onResponse(ResponseEvent $event): void
+    {
+        $request = $event->getRequest();
+        if ($event->isMainRequest() && $request->attributes->get(self::PASSED_NOW) && $event->getResponse()->getStatusCode() >= 400) {
             TwoFactorSession::forget($request->getSession());
         }
     }

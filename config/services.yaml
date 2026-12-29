@@ -101,10 +101,18 @@ services:
         arguments:
             $required: '%escalated.two_factor.required%'
             $issuer: '%escalated.two_factor.issuer%'
+            $limiter: '@escalated.two_factor.limiter'
 
     escalated.two_factor.limiter_storage:
         class: Symfony\Component\RateLimiter\Storage\CacheStorage
         arguments: ['@escalated.guest_rate_limit.cache']
+
+    # Only used while the host has a transaction open, see TwoFactorService::countAttempt().
+    escalated.two_factor.limiter:
+        class: Symfony\Component\RateLimiter\RateLimiterFactory
+        arguments:
+            $config: { id: 'escalated_two_factor', policy: 'fixed_window', limit: 5, interval: '1 minute' }
+            $storage: '@escalated.two_factor.limiter_storage'
 
     # Agent replies by email: rejection notices, at most 3 an hour per staff
     # member (counters in the guest rate limit cache pool).

@@ -12,6 +12,8 @@ use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
 use PragmaRX\Google2FA\Google2FA;
+use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
 
 /**
  * TOTP (RFC 6238: SHA-1, 6 digits, 30 s steps) through pragmarx/google2fa,
@@ -31,7 +33,7 @@ class TwoFactorService
     /** The answer when another request changed the enrolment between the read and the lock. */
     public const CHANGED = 'Two-factor authentication was changed at the same moment. Try again.';
 
-    /** Attempts to enter a code per window, over the challenge and turning it off. */
+    /** Attempts to enter a code per window, over the challenge and turning it off; the limiter has the same. */
     private const ATTEMPTS = 5;
     private const ATTEMPT_WINDOW = 60;
 
@@ -48,6 +50,7 @@ class TwoFactorService
         private readonly ?SettingsService $settings = null,
         mixed $required = false,
         private readonly string $issuer = 'Escalated',
+        private readonly ?RateLimiterFactory $limiter = null,
     ) {
         $this->google2fa = new Google2FA();
         $this->google2fa->setWindow(self::WINDOW);
@@ -91,7 +94,7 @@ class TwoFactorService
      */
     public function begin(int|string $userId): array
     {
-        $twoFactor = $this->rowFor($userId);
+        $twoFactor = $this->enrolmentFor($userId);
         if (true === $twoFactor?->isConfirmed()) {
             throw new \DomainException('Two-factor authentication is already enabled.');
         }
@@ -179,9 +182,10 @@ class TwoFactorService
     }
 
     /**
-     * Remove the user's enrolment at their own request. A confirmed one is
-     * first handed to `$check`; when that returns errors, or another request
-     * changed the enrolment since it was read, nothing is removed.
+     * Remove the enrolment as it was read, at the user's own request. A
+     * confirmed one is first handed to `$check`; when that returns errors, or
+     * another request changed or replaced the enrolment since it was read,
+     * nothing is removed.
      *
      * One transaction, so a code is not used up when the removal fails. The
      * row is locked, so no other request changes it until it is deleted.
@@ -191,21 +195,16 @@ class TwoFactorService
      *
      * @return array<string, string>|null the errors
      */
-    public function removeChecked(int|string $userId, callable $check): ?array
+    public function removeChecked(TwoFactor $twoFactor, callable $check): ?array
     {
-        $twoFactor = $this->rowFor($userId);
-        if (null === $twoFactor) {
-            return null;
-        }
-
         return $this->em->getConnection()->transactional(function () use ($twoFactor, $check): ?array {
             $id = $twoFactor->getId();
             $current = $this->locked($id);
-            if (null === $current) {
+            if (null === $current && null === $this->enrolmentFor($twoFactor->getUserId())) {
                 return null;
             }
-            // Not the enrolment the user meant: a new setup keeps the ID.
-            if (!self::isAsRead($twoFactor, $current)) {
+            // Not the enrolment the user meant: a new setup has another ID or secret.
+            if (null === $current || !self::isAsRead($twoFactor, $current)) {
                 return ['code' => self::CHANGED];
             }
             $errors = $current['isEnabled'] ? $check($twoFactor) : null;
@@ -236,6 +235,8 @@ class TwoFactorService
      * the seconds to wait when there are none left. Each step is one
      * conditional write, so simultaneous requests cannot share an attempt. Not
      * part of the removal's transaction, so one that fails keeps the count.
+     *
+     * @throws ServiceUnavailableHttpException when the attempt cannot be counted
      */
     public function countAttempt(TwoFactor $confirmed): ?int
     {
@@ -262,7 +263,7 @@ class TwoFactorService
             ->getQuery()
             ->execute();
         if (1 === $counted) {
-            return null;
+            return $this->em->getConnection()->isTransactionActive() ? $this->countInCache((int) $id, $now) : null;
         }
 
         $resetAt = $this->em->createQueryBuilder()
@@ -276,8 +277,25 @@ class TwoFactorService
         return max(1, (int) ($resetAt[0] ?? 0) - $now);
     }
 
+    /**
+     * The host may roll its transaction back, and the count with it: count in
+     * the cache pool as well. The write before this holds the row until that
+     * transaction ends, so simultaneous requests come here one at a time.
+     */
+    private function countInCache(int $id, int $now): ?int
+    {
+        $limiter = $this->limiter?->create('enrolment-'.$id);
+        $limit = $limiter?->consume();
+        // A cache pool does not report a failed write, but then has the attempt left.
+        if (null === $limit || ($limit->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens())) {
+            throw new ServiceUnavailableHttpException(self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted: the pool escalated.guest_rate_limit.cache_pool did not store it.');
+        }
+
+        return $limit->isAccepted() ? null : min(self::ATTEMPT_WINDOW, max(1, $limit->getRetryAfter()->getTimestamp() - $now));
+    }
+
     /** The user's enrolment, confirmed or pending; one at most. */
-    private function rowFor(int|string $userId): ?TwoFactor
+    public function enrolmentFor(int|string $userId): ?TwoFactor
     {
         return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId]);
     }

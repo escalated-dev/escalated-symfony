@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\TwoFactor;
+use Escalated\Symfony\Entity\TwoFactorAttempts;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
-use Symfony\Component\RateLimiter\RateLimiterFactory;
 
 /**
  * TOTP (RFC 6238: SHA-1, 6 digits, 30 s steps) through pragmarx/google2fa,
@@ -33,7 +36,7 @@ class TwoFactorService
     /** The answer when another request changed the enrolment between the read and the lock. */
     public const CHANGED = 'Two-factor authentication was changed at the same moment. Try again.';
 
-    /** Attempts to enter a code per window, over the challenge and turning it off; the limiter has the same. */
+    /** Attempts to enter a code per window, over the challenge and turning it off. */
     private const ATTEMPTS = 5;
     private const ATTEMPT_WINDOW = 60;
 
@@ -50,7 +53,6 @@ class TwoFactorService
         private readonly ?SettingsService $settings = null,
         mixed $required = false,
         private readonly string $issuer = 'Escalated',
-        private readonly ?RateLimiterFactory $limiter = null,
     ) {
         $this->google2fa = new Google2FA();
         $this->google2fa->setWindow(self::WINDOW);
@@ -146,19 +148,29 @@ class TwoFactorService
 
         $connection = $this->em->getConnection();
         if (!$connection->isTransactionActive()) {
-            $connection->insert($metadata->getTableName(), $values, $types);
+            $connection->insert($this->table(TwoFactor::class), $values, $types);
 
             return;
         }
         $connection->createSavepoint('escalated_two_factor');
         try {
-            $connection->insert($metadata->getTableName(), $values, $types);
+            $connection->insert($this->table(TwoFactor::class), $values, $types);
         } catch (UniqueConstraintViolationException $e) {
             $connection->rollbackSavepoint('escalated_two_factor');
 
             throw $e;
         }
         $connection->releaseSavepoint('escalated_two_factor');
+    }
+
+    /**
+     * The table as mapped by the host: with its prefix and schema.
+     *
+     * @param class-string $entity
+     */
+    private function table(string $entity): string
+    {
+        return $this->em->getConfiguration()->getQuoteStrategy()->getTableName($this->em->getClassMetadata($entity), $this->em->getConnection()->getDatabasePlatform());
     }
 
     /** Enable a pending enrolment; false when it was removed, replaced or confirmed since it was read. */
@@ -232,110 +244,73 @@ class TwoFactorService
 
     /**
      * Count an attempt to enter a code of this confirmed enrolment: null, or
-     * the seconds to wait when there are none left. Each step is one
-     * conditional write, so simultaneous requests cannot share an attempt. Not
-     * part of the removal's transaction, so one that fails keeps the count.
+     * the seconds to wait when there are none left. While the host has a
+     * transaction open, on a connection of its own, so that a rollback does
+     * not undo the count.
      *
-     * Counted in the row and in the cache pool, which keeps the count when the
-     * host rolls its transaction back; either one refuses. The transaction
-     * holds the row until both are written, so the pool misses no attempt.
-     *
-     * @throws ServiceUnavailableHttpException when the host has a transaction
-     *                                         open and the pool stores nothing
+     * @throws ServiceUnavailableHttpException when that connection cannot count
      */
     public function countAttempt(TwoFactor $confirmed): ?int
     {
         $connection = $this->em->getConnection();
-
-        return $connection->isTransactionActive()
-            ? $this->count($confirmed, true)
-            : $connection->transactional(fn (): ?int => $this->count($confirmed, false));
-    }
-
-    private function count(TwoFactor $confirmed, bool $mayRollBack): ?int
-    {
-        $id = $confirmed->getId();
-        $now = time();
-        $this->em->createQueryBuilder()
-            ->update(TwoFactor::class, 't')
-            ->set('t.attempts', '0')
-            ->set('t.attemptsResetAt', ':resetAt')
-            ->where('t.id = :id')
-            ->andWhere('t.attemptsResetAt <= :now')
-            ->setParameter('resetAt', $now + self::ATTEMPT_WINDOW)
-            ->setParameter('id', $id)
-            ->setParameter('now', $now)
-            ->getQuery()
-            ->execute();
-        $counted = $this->em->createQueryBuilder()
-            ->update(TwoFactor::class, 't')
-            ->set('t.attempts', 't.attempts + 1')
-            ->where('t.id = :id')
-            ->andWhere('t.attempts < :limit')
-            ->setParameter('id', $id)
-            ->setParameter('limit', self::ATTEMPTS)
-            ->getQuery()
-            ->execute();
-        $row = $this->em->createQueryBuilder()
-            ->select('t.attempts', 't.attemptsResetAt')
-            ->from(TwoFactor::class, 't')
-            ->where('t.id = :id')
-            ->setParameter('id', $id)
-            ->getQuery()
-            ->getArrayResult()[0] ?? null;
-        if (1 !== $counted) {
-            return max(1, (int) ($row['attemptsResetAt'] ?? 0) - $now);
+        if (!$connection->isTransactionActive()) {
+            return $this->count($connection, (string) $confirmed->getUserId());
         }
 
-        $wait = $this->countInCache($confirmed, $mayRollBack, (int) ($row['attempts'] ?? 0), $now);
-        if (null !== $wait) {
-            // No code is checked, so it must not count towards the row's window either.
-            $this->em->createQueryBuilder()
-                ->update(TwoFactor::class, 't')
-                ->set('t.attempts', 't.attempts - 1')
-                ->where('t.id = :id')
-                ->setParameter('id', $id)
-                ->getQuery()
-                ->execute();
-        }
-
-        return $wait;
-    }
-
-    /** A pool that does not store the attempt is only accepted while the row keeps the count. */
-    private function countInCache(TwoFactor $confirmed, bool $mayRollBack, int $inRow, int $now): ?int
-    {
-        // For a pool in this database: a failed statement must not end the transaction.
-        $connection = $this->em->getConnection();
-        $connection->createSavepoint('escalated_two_factor');
-        $limit = $error = null;
+        $own = null;
         try {
-            // The secret, as another database behind the same pool can have the same ID.
-            $limiter = $this->limiter?->create('enrolment-'.hash('sha256', (string) $confirmed->getSealedSecret()));
-            $limit = $limiter?->consume();
-            // Attempts the row has and the pool missed, for example while it was down.
-            $missed = true === $limit?->isAccepted() && $mayRollBack ? $inRow - self::ATTEMPTS + $limit->getRemainingTokens() : 0;
-            if ($missed > 0) {
-                $limit = $limiter->consume($missed);
-            }
-            // A cache pool does not report a failed write, but then has the attempt left.
-            if (true === $limit?->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens()) {
-                $limit = null;
-            }
-        } catch (\Throwable $error) {
-            $limit = null;
-        }
-        if (null === $limit) {
-            $connection->rollbackSavepoint('escalated_two_factor');
-            if ($mayRollBack) {
-                throw new ServiceUnavailableHttpException(self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted: the pool escalated.guest_rate_limit.cache_pool did not store it.', $error);
-            }
+            $own = self::another($connection);
 
+            return $this->count($own, (string) $confirmed->getUserId());
+        } catch (\Throwable $e) {
+            throw new ServiceUnavailableHttpException(self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted outside the open database transaction.', $e);
+        } finally {
+            $own?->close();
+        }
+    }
+
+    /** A new connection to the same database, which commits each statement. */
+    private static function another(Connection $connection): Connection
+    {
+        $params = $connection->getParams();
+        // A persistent one could be the connection that has the transaction open.
+        unset($params['persistent'], $params['driverOptions'][\PDO::ATTR_PERSISTENT]);
+        if (isset($params['primary'])) {
+            unset($params['primary']['persistent'], $params['primary']['driverOptions'][\PDO::ATTR_PERSISTENT]);
+        }
+        $another = DriverManager::getConnection($params, $connection->getConfiguration());
+        $another->setAutoCommit(true);
+        if ($connection->getDatabasePlatform() instanceof SQLitePlatform) {
+            // The open transaction may hold the lock this waits for, by default for a minute.
+            $another->executeStatement('PRAGMA busy_timeout = 1000');
+        }
+
+        return $another;
+    }
+
+    /** Each step is one conditional write, so simultaneous requests cannot share an attempt. */
+    private function count(Connection $connection, string $userKey): ?int
+    {
+        $table = $this->table(TwoFactorAttempts::class);
+        $now = time();
+        $connection->executeStatement("UPDATE {$table} SET attempts = 0, reset_at = ? WHERE user_key = ? AND reset_at <= ?", [$now + self::ATTEMPT_WINDOW, $userKey, $now]);
+        $add = static fn (): bool => 1 === $connection->executeStatement("UPDATE {$table} SET attempts = attempts + 1 WHERE user_key = ? AND attempts < ?", [$userKey, self::ATTEMPTS]);
+        if ($add()) {
             return null;
         }
-        $connection->releaseSavepoint('escalated_two_factor');
 
-        return $limit->isAccepted() ? null : min(self::ATTEMPT_WINDOW, max(1, $limit->getRetryAfter()->getTimestamp() - $now));
+        $resetAt = $connection->fetchOne("SELECT reset_at FROM {$table} WHERE user_key = ?", [$userKey]);
+        if (false !== $resetAt) {
+            return max(1, (int) $resetAt - $now);
+        }
+        try {
+            $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW]);
+
+            return null;
+        } catch (UniqueConstraintViolationException) {
+            // Another first attempt was stored at the same moment.
+            return $add() ? null : self::ATTEMPT_WINDOW;
+        }
     }
 
     /** The user's enrolment, confirmed or pending; one at most. */

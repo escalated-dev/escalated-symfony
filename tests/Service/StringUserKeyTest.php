@@ -140,7 +140,6 @@ class StringUserKeyTest extends TestCase
             ->with($this->callback(static fn (array $criteria): bool => self::UUID === $criteria['userId']))
             ->willReturn(null);
         $metadata = $this->createMock(ClassMetadata::class);
-        $metadata->method('getTableName')->willReturn('escalated_two_factors');
         $metadata->method('getFieldNames')->willReturn(['userId']);
         $metadata->method('getColumnName')->willReturn('user_id');
         $metadata->method('getTypeOfField')->willReturn(UserIdType::NAME);
@@ -148,9 +147,15 @@ class StringUserKeyTest extends TestCase
         $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
         $connection->expects($this->once())->method('insert')
             ->with('escalated_two_factors', ['user_id' => self::UUID], ['user_id' => UserIdType::NAME]);
+        $connection->method('getDatabasePlatform')->willReturn(new \Doctrine\DBAL\Platforms\PostgreSQLPlatform());
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->with(TwoFactor::class)->willReturn($repository);
         $em->method('getClassMetadata')->willReturn($metadata);
+        $tables = $this->createMock(\Doctrine\ORM\Mapping\QuoteStrategy::class);
+        $tables->method('getTableName')->willReturn('escalated_two_factors');
+        $configuration = $this->createMock(\Doctrine\ORM\Configuration::class);
+        $configuration->method('getQuoteStrategy')->willReturn($tables);
+        $em->method('getConfiguration')->willReturn($configuration);
         $em->method('getConnection')->willReturn($connection);
         // Nothing is locked for a user without rows.
         $em->expects($this->never())->method('createQueryBuilder');

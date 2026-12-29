@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
+use Doctrine\DBAL\Driver;
+use Doctrine\DBAL\Driver\Middleware;
+use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Event\PostLoadEventArgs;
@@ -23,8 +28,6 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
-use Symfony\Component\Cache\Adapter\NullAdapter;
-use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -467,7 +470,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $twoFactor = $this->enrolment($this->agent);
         self::assertNotNull($twoFactor);
         self::assertSame($before, $twoFactor->getSealedRecoveryCodes(), 'the entity is in step too');
-        self::assertEquals(2, static::entityManager()->getConnection()->fetchOne('SELECT attempts FROM escalated_two_factors'), 'the attempt stays counted, after the one of the sign-in');
+        self::assertEquals(2, static::entityManager()->getConnection()->fetchOne('SELECT attempts FROM escalated_two_factor_attempts'), 'the attempt stays counted, after the one of the sign-in');
         static::entityManager()->getConnection()->executeStatement('DROP TABLE test_holds');
     }
 
@@ -886,11 +889,9 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertGreaterThan(0, (int) $this->client->getResponse()->headers->get('Retry-After'));
     }
 
-    /** The limit holds, and waits for nothing, whatever the cache does. */
-    #[DataProvider('brokenPools')]
-    public function testAttemptsAreCountedWithABrokenPool(bool $throws): void
+    public function testANewWindowAllowsAttemptsAgain(): void
     {
-        $this->bootWithPool($this->brokenPool($throws));
+        $this->boot();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
 
@@ -906,16 +907,16 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertLessThanOrEqual(60, $retryAfter);
 
         // The next window.
-        static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET attempts_reset_at = ?', [time()]);
+        static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factor_attempts SET reset_at = ?', [time()]);
         $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
         self::assertResponseRedirects(self::DASHBOARD);
     }
 
-    /** The host rolls each request back; the pool keeps the count. */
+    /** The host rolls each request back; the count stays. */
     #[DataProvider('codeRoutes')]
     public function testAttemptsAreLimitedWhenTheHostRollsBack(string $route): void
     {
-        $this->bootWithPool();
+        $this->bootWithRowLocks();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
         $left = 5;
@@ -942,7 +943,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
     #[DataProvider('mixes')]
     public function testAttemptsWithAndWithoutARollbackShareTheLimit(int $kept, int $rolledBack, bool $keptFirst): void
     {
-        $this->bootWithPool();
+        $this->bootWithRowLocks();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
         $open = false;
@@ -956,51 +957,31 @@ final class TwoFactorTest extends EscalatedWebTestCase
         }
     }
 
-    public function testAttemptsThePoolMissedCountWhenTheHostRollsBack(): void
+    /** The count changes nothing the host's transaction has read. */
+    #[DataProvider('isolationLevels')]
+    public function testACodeWorksInATransactionOfTheHost(string $level): void
     {
-        $this->bootWithPool();
+        $this->bootWithRowLocks();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
-        $open = false;
-        $this->beginBeforeTheController($open);
-        for ($i = 0; $i < 4; ++$i) {
-            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
-            self::assertResponseStatusCodeSame(303);
-        }
-        // As if the pool had been down until now.
-        static::getContainer()->get('test.attempts_pool')->clear();
+        $connection = static::entityManager()->getConnection();
+        $connection->executeStatement(($connection->getDatabasePlatform() instanceof PostgreSQLPlatform ? 'SET SESSION CHARACTERISTICS AS TRANSACTION' : 'SET SESSION TRANSACTION').' ISOLATION LEVEL '.$level);
+        $this->beginBeforeTheController();
 
-        $open = true;
-        foreach ([303, 429, 429] as $status) {
-            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
-            self::assertResponseStatusCodeSame($status);
-            $this->rollBack();
+        foreach ([['recovery_code' => 'wrong'], ['recovery_code' => $this->codes[0]]] as $input) {
+            $this->client->request('POST', self::CHALLENGE, $input);
+            self::assertResponseRedirects('wrong' === $input['recovery_code'] ? self::CHALLENGE : self::DASHBOARD);
+            $connection->commit();
         }
+        self::assertCount(7, $this->service()->recoveryCodesOf($this->enrolment($this->agent) ?? throw new \LogicException('No enrolment.')));
+        self::assertSame(2, $this->storedAttempts());
     }
 
-    /** Else the row would refuse for longer than `Retry-After` says. */
-    public function testAnAttemptThePoolRefusesIsNotCountedInTheRow(): void
+    public static function isolationLevels(): iterable
     {
-        $this->bootWithPool();
-        $this->enrol($this->agent);
-        $this->client->loginUser($this->agent);
-        $open = true;
-        $this->beginBeforeTheController($open);
-        for ($i = 0; $i < 5; ++$i) {
-            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
-            $this->rollBack();
-        }
-        $open = false;
-        for ($i = 0; $i < 5; ++$i) {
-            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
-            self::assertResponseStatusCodeSame(429);
-        }
-        self::assertSame(0, (int) static::entityManager()->getConnection()->fetchOne('SELECT attempts FROM escalated_two_factors'));
-
-        // The pool's window is over.
-        static::getContainer()->get('test.attempts_pool')->clear();
-        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
-        self::assertResponseRedirects(self::DASHBOARD);
+        yield ['READ COMMITTED'];
+        yield ['REPEATABLE READ'];
+        yield ['SERIALIZABLE'];
     }
 
     public static function mixes(): iterable
@@ -1009,38 +990,39 @@ final class TwoFactorTest extends EscalatedWebTestCase
         yield 'rolled back, then kept' => [1, 4, false];
     }
 
-    public static function brokenPools(): iterable
+    /** The count would not survive a rollback, so the code is not checked. */
+    #[DataProvider('codeRoutes')]
+    public function testACodeIsRefusedWhenTheAttemptCannotBeCounted(string $route): void
     {
-        yield 'stores nothing' => [false];
-        yield 'throws' => [true];
-    }
-
-    public static function codeRoutesWithBrokenPools(): iterable
-    {
-        foreach (self::brokenPools() as $pool => [$throws]) {
-            yield 'challenge, '.$pool => [self::CHALLENGE, $throws];
-            yield 'disable, '.$pool => [self::ENROL.'/disable', $throws];
-        }
-    }
-
-    /** Neither count would survive, so the code is not checked. */
-    #[DataProvider('codeRoutesWithBrokenPools')]
-    public function testACodeIsRefusedWhenTheHostMayRollBackAndThePoolStoresNothing(string $route, bool $throws): void
-    {
-        $this->bootWithPool($this->brokenPool($throws));
+        $this->boot();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
         if (self::CHALLENGE !== $route) {
             $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
             self::assertResponseRedirects(self::DASHBOARD);
         }
-        $before = $this->storedRecoveryCodes();
+        $codes = $this->storedRecoveryCodes();
+        $attempts = $this->storedAttempts();
         $this->beginBeforeTheController();
+        // The connection in use stays open; no other one can be made.
+        static::entityManager()->getConnection()->getConfiguration()->setMiddlewares([new class implements Middleware {
+            public function wrap(Driver $driver): Driver
+            {
+                return new class($driver) extends AbstractDriverMiddleware {
+                    public function connect(array $params): Driver\Connection
+                    {
+                        throw new \RuntimeException('Too many connections.');
+                    }
+                };
+            }
+        }]);
 
         $this->client->request('POST', $route, ['recovery_code' => $this->codes[1]]);
         self::assertResponseStatusCodeSame(503);
-        self::assertSame($before, $this->storedRecoveryCodes());
+        self::assertSame('60', $this->client->getResponse()->headers->get('Retry-After'));
         $this->rollBack();
+        self::assertSame($codes, $this->storedRecoveryCodes());
+        self::assertSame($attempts, $this->storedAttempts());
         self::assertTrue($this->enrolment($this->agent)?->isConfirmed());
     }
 
@@ -1048,11 +1030,12 @@ final class TwoFactorTest extends EscalatedWebTestCase
     #[DataProvider('failures')]
     public function testAPassIsNotKeptWhenTheRequestFails(bool $redirected): void
     {
-        $this->bootWithPool();
+        $this->boot();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
         $before = $this->storedRecoveryCodes();
-        $this->beginBeforeTheController();
+        $rollsBack = !$this->onSqlite();
+        $this->beginBeforeTheController($rollsBack);
         $fail = true;
         static::getContainer()->get('event_dispatcher')->addListener('kernel.response', static function () use (&$fail): void {
             if ($fail) {
@@ -1071,7 +1054,9 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertResponseStatusCodeSame($redirected ? 302 : 500);
         self::assertFalse($fail);
         $this->rollBack();
-        self::assertSame($before, $this->storedRecoveryCodes());
+        if ($rollsBack) {
+            self::assertSame($before, $this->storedRecoveryCodes());
+        }
         self::assertFalse(TwoFactorSession::passed($this->client->getRequest()->getSession(), (int) $this->agent->getId()));
         $this->client->request('GET', self::DASHBOARD);
         self::assertResponseRedirects(self::CHALLENGE);
@@ -1364,36 +1349,23 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $seeder->seed();
     }
 
-    /** With a guest rate limit pool of this test's own, empty. */
-    private function bootWithPool(?NullAdapter $pool = null): void
+    /** SQLite cannot count next to an open transaction; there the code is refused. */
+    private function bootWithRowLocks(): void
     {
-        $this->boot(['access' => ['two_factor' => true], 'guest_rate_limit' => ['cache_pool' => 'test.attempts_pool']], [
-            'framework' => ['cache' => ['pools' => ['test.attempts_pool' => ['adapter' => 'cache.adapter.filesystem']]]],
-        ]);
-        if (null !== $pool) {
-            static::getContainer()->set('test.attempts_pool', $pool);
-        } else {
-            static::getContainer()->get('test.attempts_pool')->clear();
+        $this->boot();
+        if ($this->onSqlite()) {
+            self::markTestSkipped('Needs a second connection that can write.');
         }
     }
 
-    private function brokenPool(bool $throws): NullAdapter
+    private function onSqlite(): bool
     {
-        return new class($throws) extends NullAdapter {
-            public function __construct(private readonly bool $throws)
-            {
-                parent::__construct();
-            }
+        return static::entityManager()->getConnection()->getDatabasePlatform() instanceof SQLitePlatform;
+    }
 
-            public function getItem(mixed $key): CacheItem
-            {
-                return $this->throws ? throw new \RuntimeException('The pool is not there.') : parent::getItem($key);
-            }
-
-            public function reset(): void
-            {
-            }
-        };
+    private function storedAttempts(): int
+    {
+        return (int) static::entityManager()->getConnection()->fetchOne('SELECT SUM(attempts) FROM escalated_two_factor_attempts');
     }
 
     /** A host that runs its controllers in a transaction; {@see rollBack()} ends it. */

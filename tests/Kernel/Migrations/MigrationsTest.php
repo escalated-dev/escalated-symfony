@@ -124,7 +124,7 @@ final class MigrationsTest extends EscalatedKernelTestCase
             $migrate($version);
             self::assertSame($kept, $stored());
         }
-        self::assertSame(0, (int) $connection->fetchOne('SELECT SUM(attempts) + SUM(attempts_reset_at) FROM escalated_two_factors'));
+        self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factor_attempts'));
         try {
             $add(1, false);
             self::fail('A second row was stored.');

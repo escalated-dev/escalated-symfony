@@ -130,12 +130,12 @@ With the switch on:
   (`last_used_step`); that step and earlier ones are refused afterwards.
   Recovery codes work once.
 - **Throttled.** The challenge and `disable` share a limit of 5 attempts per
-  minute per user, counted on the enrolment; the sixth answers 429 with
-  `Retry-After`. The attempts are also counted in
-  `guest_rate_limit.cache_pool`, so that a rollback by your application does
-  not undo the count. Use a persistent pool, shared between servers, that does
-  not store through the same database connection. While your application has a
-  transaction open and the pool stores nothing, the code is refused with 503.
+  minute per user; the sixth answers 429 with `Retry-After`. The attempts are
+  counted in `escalated_two_factor_attempts`. While your application has a
+  transaction open, this uses a second database connection, so that a rollback
+  does not undo the count; when that fails, the answer is 503 and no code is
+  checked. On SQLite it cannot work: leave the two-factor routes out of such a
+  transaction.
 - **Every sign-in is challenged.** The host firewall's `LoginSuccessEvent` and
   `LogoutEvent` clear the mark (`EventSubscriber\TwoFactorSubscriber`), so a
   new login, including one through SSO, is challenged again. Escalated does
@@ -164,8 +164,8 @@ the user's enrolment so they can set it up again.
    `escalated_two_factors.last_used_step` and stores recovery codes encrypted;
    it removes enrolment rows written by the old, unrouted `TwoFactorService`,
    which could never verify a real authenticator code; `Version20261228000001`
-   adds `attempts` and `attempts_reset_at` for the limit and keeps one row per
-   user: the confirmed one, else the newest unfinished setup).
+   adds `escalated_two_factor_attempts` for the limit and keeps one enrolment
+   per user: the confirmed one, else the newest unfinished setup).
 2. Set `escalated.access.two_factor: true` or `ESCALATED_TWO_FACTOR=true`, and
    clear the cache.
 3. Only after telling staff, require it if you want to.

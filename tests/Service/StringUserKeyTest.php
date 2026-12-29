@@ -152,6 +152,7 @@ class StringUserKeyTest extends TestCase
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->with(TwoFactor::class)->willReturn($repository);
         $em->method('getClassMetadata')->willReturn($metadata);
+        $em->method('getUnitOfWork')->willReturn($this->createMock(\Doctrine\ORM\UnitOfWork::class));
         $tables = $this->createMock(\Doctrine\ORM\Mapping\QuoteStrategy::class);
         $tables->method('getTableName')->willReturn('escalated_two_factors');
         $configuration = $this->createMock(\Doctrine\ORM\Configuration::class);

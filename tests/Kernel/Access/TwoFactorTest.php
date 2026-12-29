@@ -18,6 +18,7 @@ use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\Event\PostLoadEventArgs;
+use Doctrine\ORM\UnitOfWork;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\TwoFactor;
@@ -1175,6 +1176,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $repository->method('findOneBy')->willReturn($setup);
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->willReturn($repository);
+        $em->method('getUnitOfWork')->willReturn($this->createMock(UnitOfWork::class));
         $service = new TwoFactorService($em, new SecretSealer('test'));
 
         self::assertSame($setup, $service->enrolmentFor('AgentA'));
@@ -1249,6 +1251,8 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         self::assertSame($id, $this->service()->confirmedFor($id)?->getUserId());
         self::assertFalse($this->service()->useRecoveryCode($changed, $this->codes[0]));
+        static::entityManager()->flush();
+        self::assertSame((int) $this->admin->getId(), (int) static::entityManager()->getConnection()->fetchOne('SELECT user_id FROM escalated_two_factors'), 'the change of the host is still saved');
     }
 
     /** InnoDB ends the whole transaction on a deadlock, so the savepoint of the service is gone. */

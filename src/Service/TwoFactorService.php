@@ -382,9 +382,9 @@ class TwoFactorService
     {
         $params = $connection->getParams();
         // A persistent one could be the connection that has the transaction open.
-        unset($params['persistent'], $params['driverOptions'][\PDO::ATTR_PERSISTENT]);
-        if (isset($params['primary'])) {
-            unset($params['primary']['persistent'], $params['primary']['driverOptions'][\PDO::ATTR_PERSISTENT]);
+        unset($params['persistent'], $params['primary']['persistent']);
+        if (\extension_loaded('pdo')) {
+            unset($params['driverOptions'][\PDO::ATTR_PERSISTENT], $params['primary']['driverOptions'][\PDO::ATTR_PERSISTENT]);
         }
         $another = DriverManager::getConnection($params, $connection->getConfiguration());
         $another->setAutoCommit(true);
@@ -541,8 +541,9 @@ class TwoFactorService
 
     /**
      * The row as it is stored. The entity manager gives back an entity it has
-     * read before, unchanged, although a new setup may have replaced it in the
-     * same row. That one stays as it is, so it no longer matches.
+     * read before, although a new setup may have replaced it in the same row or
+     * the host may have changed it without saving. That one stays as it is, and
+     * the answer is a copy with the stored values.
      *
      * @param array<string, mixed> $criteria
      */
@@ -562,12 +563,15 @@ class TwoFactorService
             ->setParameter('id', $twoFactor->getId())
             ->getQuery()
             ->getArrayResult()[0] ?? null;
-        if (null !== $stored && self::isAsRead($twoFactor, $stored)) {
-            return $twoFactor;
+        if (null === $stored || self::isAsRead($twoFactor, $stored)) {
+            return null === $stored ? null : $twoFactor;
         }
-        $this->em->detach($twoFactor);
+        $copy = clone $twoFactor;
+        foreach ($stored as $field => $value) {
+            $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($copy, $field, $value);
+        }
 
-        return $repository->findOneBy($criteria);
+        return $copy;
     }
 
     public function pendingFor(int|string|null $userId): ?TwoFactor

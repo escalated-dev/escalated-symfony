@@ -187,17 +187,25 @@ class TwoFactorService
      */
     private function transactional(callable $do): mixed
     {
+        $connection = $this->em->getConnection();
+        $native = $connection->getNativeConnection();
+        $wasOpen = $native instanceof \PDO && $native->inTransaction();
         try {
-            return $this->em->getConnection()->transactional($do(...));
-        } catch (DriverException $e) {
+            return $connection->transactional($do(...));
+        } catch (\Throwable $e) {
+            // SQLite keeps a transaction open that it could not commit, and DBAL takes it for ended.
+            if ($native instanceof \PDO && !$wasOpen && $native->inTransaction()) {
+                $native->rollBack();
+            }
+
             throw self::tryAgain($e);
         }
     }
 
     /** The answer when another request was in the way, else the error itself. */
-    private static function tryAgain(DriverException $e): \Throwable
+    private static function tryAgain(\Throwable $e): \Throwable
     {
-        // A deadlock on MySQL removes the savepoints: then the failed rollback to one hides it.
+        // A failed rollback hides it: after a deadlock on MySQL, which removes the savepoints, and a failed commit.
         for ($cause = $e; null !== $cause; $cause = $cause->getPrevious()) {
             // DBAL does not know the lock timeout of PostgreSQL as retryable.
             if ($cause instanceof RetryableException || ($cause instanceof DriverException && '55P03' === $cause->getSQLState())) {

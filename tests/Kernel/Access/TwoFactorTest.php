@@ -1253,6 +1253,45 @@ final class TwoFactorTest extends EscalatedWebTestCase
         });
     }
 
+    /** SQLite cannot commit while another connection is reading. */
+    public function testACommitRefusedForAReaderIsAnsweredWithTryAgain(): void
+    {
+        $this->boot();
+        if (!$this->onSqlite()) {
+            self::markTestSkipped('SQLite only.');
+        }
+        $this->enrol($this->agent);
+        $em = static::entityManager();
+        $file = sys_get_temp_dir().'/escalated-two-factor-'.bin2hex(random_bytes(6)).'.db';
+        $em->getConnection()->executeStatement("VACUUM INTO '{$file}'");
+        $host = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => $file], $em->getConnection()->getConfiguration());
+        $sealer = static::getContainer()->get(SecretSealer::class);
+        \assert($sealer instanceof SecretSealer);
+        $service = new TwoFactorService(new EntityManager($host, $em->getConfiguration(), $em->getEventManager()), $sealer);
+        try {
+            $host->executeStatement('PRAGMA busy_timeout = 100');
+            $enrolment = $service->confirmedFor((int) $this->agent->getId());
+            self::assertNotNull($enrolment);
+            $reader = new \PDO('sqlite:'.$file);
+            $rows = $reader->query('SELECT name FROM sqlite_master');
+            $rows->fetch();
+
+            try {
+                $service->useRecoveryCode($enrolment, $this->codes[0]);
+                self::fail('The code was accepted.');
+            } catch (ServiceUnavailableHttpException) {
+            }
+            $rows->closeCursor();
+            self::assertTrue($service->useRecoveryCode($enrolment, $this->codes[0]), 'the code was not used up');
+        } finally {
+            $rows = $reader = null;
+            $host->close();
+            unset($service);
+            gc_collect_cycles();
+            @unlink($file);
+        }
+    }
+
     private static function driverError(string $message): Driver\Exception
     {
         return new class($message) extends \RuntimeException implements Driver\Exception {

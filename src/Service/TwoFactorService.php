@@ -28,6 +28,9 @@ class TwoFactorService
     /** The runtime setting that wins over `escalated.two_factor.required` once saved. */
     public const REQUIRED_SETTING = 'two_factor_required';
 
+    /** The answer when another request changed the enrolment between the read and the lock. */
+    public const CHANGED = 'Two-factor authentication was changed at the same moment. Try again.';
+
     /** Attempts to enter a code per window, over the challenge and turning it off. */
     private const ATTEMPTS = 5;
     private const ATTEMPT_WINDOW = 60;
@@ -78,6 +81,8 @@ class TwoFactorService
      * Start (or restart) a pending enrolment for the user: an earlier pending
      * one is replaced. A confirmed enrolment is left alone; disable it first.
      * A user has one row, so of two setups at the same moment one is refused.
+     * Nothing is flushed. An enrolment read before does not match the new
+     * setup: read it again.
      *
      * @return array{secret: string, recovery_codes: list<string>}
      *
@@ -86,31 +91,71 @@ class TwoFactorService
      */
     public function begin(int|string $userId): array
     {
-        $secret = $this->generateSecret();
-        $codes = $this->generateRecoveryCodes();
-        $sealedSecret = $this->sealer->seal($secret, self::SECRET_CONTEXT);
-        $sealedCodes = $this->sealRecoveryCodes($codes);
-
         $twoFactor = $this->rowFor($userId);
         if (true === $twoFactor?->isConfirmed()) {
             throw new \DomainException('Two-factor authentication is already enabled.');
         }
+
+        $secret = $this->generateSecret();
+        $codes = $this->generateRecoveryCodes();
+        $sealedSecret = $this->sealer->seal($secret, self::SECRET_CONTEXT);
+        $sealedCodes = $this->sealRecoveryCodes($codes);
         if (null !== $twoFactor) {
-            if (!$this->useLocked($twoFactor, static fn (): array => ['sealedSecret' => $sealedSecret, 'sealedRecoveryCodes' => $sealedCodes, 'lastUsedStep' => null])) {
+            // The row keeps its ID: an entity that took over the new secret could confirm it.
+            $this->em->detach($twoFactor);
+            if (!$this->useLocked(clone $twoFactor, static fn (): array => ['sealedSecret' => $sealedSecret, 'sealedRecoveryCodes' => $sealedCodes, 'lastUsedStep' => null])) {
                 throw new \DomainException('The two-factor setup was changed at the same moment.');
             }
 
             return ['secret' => $secret, 'recovery_codes' => $codes];
         }
 
-        $this->em->persist((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret($sealedSecret)->setSealedRecoveryCodes($sealedCodes));
         try {
-            $this->em->flush();
+            $this->insert((new TwoFactor())->setUserId($userId)->setMethod('totp')->setSealedSecret($sealedSecret)->setSealedRecoveryCodes($sealedCodes));
         } catch (UniqueConstraintViolationException $e) {
-            throw null !== $this->rowFor($userId) ? new \DomainException('Another two-factor setup was started at the same moment.', 0, $e) : $e;
+            throw new \DomainException('Another two-factor setup was started at the same moment.', 0, $e);
         }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
+    }
+
+    /**
+     * Store a new row without the entity manager, which a failed flush closes.
+     * In a transaction of the host it has a savepoint: on PostgreSQL a refused
+     * row would end that transaction.
+     */
+    private function insert(TwoFactor $twoFactor): void
+    {
+        $metadata = $this->em->getClassMetadata(TwoFactor::class);
+        $values = $types = [];
+        foreach ($metadata->getFieldNames() as $field) {
+            $value = $metadata->getFieldValue($twoFactor, $field);
+            if ($metadata->isIdentifier($field)) {
+                if ($metadata->idGenerator->isPostInsertGenerator()) {
+                    continue;
+                }
+                $value = $metadata->idGenerator->generateId($this->em, $twoFactor);
+            }
+            $column = $metadata->getColumnName($field);
+            $values[$column] = $value;
+            $types[$column] = $metadata->getTypeOfField($field);
+        }
+
+        $connection = $this->em->getConnection();
+        if (!$connection->isTransactionActive()) {
+            $connection->insert($metadata->getTableName(), $values, $types);
+
+            return;
+        }
+        $connection->createSavepoint('escalated_two_factor');
+        try {
+            $connection->insert($metadata->getTableName(), $values, $types);
+        } catch (UniqueConstraintViolationException $e) {
+            $connection->rollbackSavepoint('escalated_two_factor');
+
+            throw $e;
+        }
+        $connection->releaseSavepoint('escalated_two_factor');
     }
 
     /** Enable a pending enrolment; false when it was removed, replaced or confirmed since it was read. */
@@ -135,7 +180,8 @@ class TwoFactorService
 
     /**
      * Remove the user's enrolment at their own request. A confirmed one is
-     * first handed to `$check`; when that returns errors nothing is removed.
+     * first handed to `$check`; when that returns errors, or another request
+     * changed the enrolment since it was read, nothing is removed.
      *
      * One transaction, so a code is not used up when the removal fails. The
      * row is locked, so no other request changes it until it is deleted.
@@ -143,7 +189,7 @@ class TwoFactorService
      *
      * @param callable(TwoFactor): (array<string, string>|null) $check
      *
-     * @return array<string, string>|null the errors of `$check`
+     * @return array<string, string>|null the errors
      */
     public function removeChecked(int|string $userId, callable $check): ?array
     {
@@ -157,6 +203,10 @@ class TwoFactorService
             $current = $this->locked($id);
             if (null === $current) {
                 return null;
+            }
+            // Not the enrolment the user meant: a new setup keeps the ID.
+            if (!self::isAsRead($twoFactor, $current)) {
+                return ['code' => self::CHANGED];
             }
             $errors = $current['isEnabled'] ? $check($twoFactor) : null;
             if (null !== $errors) {
@@ -262,6 +312,16 @@ class TwoFactorService
     }
 
     /**
+     * Whether the locked row is still the setup that was read, in the same state.
+     *
+     * @param array<string, mixed> $current
+     */
+    private static function isAsRead(TwoFactor $twoFactor, array $current): bool
+    {
+        return $current['isEnabled'] === $twoFactor->isConfirmed() && $current['sealedSecret'] === $twoFactor->getSealedSecret();
+    }
+
+    /**
      * Store the fields `$use` returns for the enrolment as it is now, under
      * the lock; false when that is null, or when the enrolment was removed,
      * confirmed or replaced since it was read. So of two requests with the
@@ -275,7 +335,7 @@ class TwoFactorService
     {
         return $this->em->getConnection()->transactional(function () use ($twoFactor, $use): bool {
             $current = $this->locked($twoFactor->getId());
-            if (null === $current || $current['isEnabled'] !== $twoFactor->isConfirmed() || $current['sealedSecret'] !== $twoFactor->getSealedSecret()) {
+            if (null === $current || !self::isAsRead($twoFactor, $current)) {
                 return false;
             }
             $new = $use($current);

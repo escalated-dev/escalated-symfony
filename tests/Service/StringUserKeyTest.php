@@ -6,8 +6,10 @@ namespace Escalated\Symfony\Tests\Service;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Escalated\Symfony\Broadcasting\BroadcasterInterface;
 use Escalated\Symfony\Broadcasting\TicketBroadcastSubscriber;
+use Escalated\Symfony\Doctrine\UserIdType;
 use Escalated\Symfony\Dto\SkillWriteInput;
 use Escalated\Symfony\Entity\ChatRoutingRule;
 use Escalated\Symfony\Entity\ChatSession;
@@ -137,19 +139,24 @@ class StringUserKeyTest extends TestCase
         $repository->expects($this->exactly(2))->method('findOneBy')
             ->with($this->callback(static fn (array $criteria): bool => self::UUID === $criteria['userId']))
             ->willReturn(null);
-        $persisted = [];
+        $metadata = $this->createMock(ClassMetadata::class);
+        $metadata->method('getTableName')->willReturn('escalated_two_factors');
+        $metadata->method('getFieldNames')->willReturn(['userId']);
+        $metadata->method('getColumnName')->willReturn('user_id');
+        $metadata->method('getTypeOfField')->willReturn(UserIdType::NAME);
+        $metadata->method('getFieldValue')->willReturnCallback(static fn (TwoFactor $row): int|string => $row->getUserId());
+        $connection = $this->createMock(\Doctrine\DBAL\Connection::class);
+        $connection->expects($this->once())->method('insert')
+            ->with('escalated_two_factors', ['user_id' => self::UUID], ['user_id' => UserIdType::NAME]);
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getRepository')->with(TwoFactor::class)->willReturn($repository);
-        $em->method('persist')->willReturnCallback(static function (object $entity) use (&$persisted): void {
-            $persisted[] = $entity;
-        });
+        $em->method('getClassMetadata')->willReturn($metadata);
+        $em->method('getConnection')->willReturn($connection);
         // Nothing is locked for a user without rows.
         $em->expects($this->never())->method('createQueryBuilder');
         $service = new TwoFactorService($em, new \Escalated\Symfony\Security\SecretSealer('test-secret'));
 
         $service->begin(self::UUID);
-        $this->assertInstanceOf(TwoFactor::class, $persisted[0] ?? null);
-        $this->assertSame(self::UUID, $persisted[0]->getUserId());
         $this->assertNull($service->confirmedFor(self::UUID));
     }
 

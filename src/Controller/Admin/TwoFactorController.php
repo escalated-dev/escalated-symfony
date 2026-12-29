@@ -138,7 +138,7 @@ class TwoFactorController extends AbstractController
             // Only the enrolment the attempt was counted on has its code checked.
             fn (TwoFactor $confirmed): ?array => $confirmed->getId() === $counted?->getId()
                 ? $this->twoFactorCodeError($request, $confirmed, $submitted, 'Escalated: two-factor code refused, two-factor stays on')
-                : ['code' => 'Two-factor authentication was changed at the same moment. Try again.'],
+                : ['code' => TwoFactorService::CHANGED],
         );
         if (null !== $errors) {
             if (TwoFactorSubscriber::wantsJson($request)) {

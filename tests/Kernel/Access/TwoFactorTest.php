@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
 use Doctrine\ORM\EntityManager;
+use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Event\PostLoadEventArgs;
-use Doctrine\ORM\Event\PrePersistEventArgs;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\TwoFactor;
@@ -644,7 +644,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         // Another request confirms it; the entity loaded here is out of date.
         static::entityManager()->getConnection()->executeStatement('UPDATE escalated_two_factors SET is_enabled = true');
 
-        self::assertSame(['code' => 'needed'], $this->service()->removeChecked($userId, static fn (TwoFactor $confirmed): array => ['code' => 'needed']));
+        self::assertSame(['code' => TwoFactorService::CHANGED], $this->service()->removeChecked($userId, static fn (TwoFactor $confirmed): ?array => null));
         static::entityManager()->clear();
         self::assertNotNull($this->enrolment($this->agent));
     }
@@ -775,29 +775,108 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->boot();
         $userId = (int) $this->agent->getId();
         $em = static::entityManager();
-        $this->client->loginUser($this->agent);
-        $other = new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration()), static::getContainer()->get(SecretSealer::class));
-        $em->getEventManager()->addEventListener('prePersist', new class(static fn () => $other->begin($userId)) {
-            public function __construct(private readonly \Closure $run)
+        $tag = (new Tag())->setName('before')->setSlug('before');
+        $em->persist($tag);
+        $em->flush();
+        $sealer = static::getContainer()->get(SecretSealer::class);
+        $other = new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration()), $sealer);
+        static::getContainer()->set(TwoFactorService::class, new class($em, $sealer, static::getContainer()->get(AccessFeatures::class), $other, $userId) extends TwoFactorService {
+            public function __construct(EntityManagerInterface $em, SecretSealer $sealer, AccessFeatures $features, private readonly TwoFactorService $other, private readonly int $userId)
             {
+                parent::__construct($em, $sealer, $features);
             }
 
-            public function prePersist(PrePersistEventArgs $event): void
+            /** Called after the read that finds no enrolment. */
+            public function generateSecret(): string
             {
-                if ($event->getObject() instanceof TwoFactor) {
-                    ($this->run)();
-                }
+                $this->other->begin($this->userId);
+
+                return parent::generateSecret();
             }
         });
+        $this->client->loginUser($this->agent);
+        $tag->setName('after');
 
         $this->client->request('POST', self::ENROL.'/setup');
         self::assertResponseRedirects(self::ENROL);
         self::assertSame([['code' => 'Another two-factor setup was started at the same moment. Start again.']], $this->flash('errors'));
         self::assertSame([], $this->flash('two_factor_setup'));
         self::assertEquals(1, $em->getConnection()->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+        self::assertSame('before', $em->getConnection()->fetchOne('SELECT name FROM escalated_tags'));
+        self::assertTrue($em->isOpen());
+
+        // Again, inside a transaction of the host: it can go on.
+        $other->remove($userId);
+        $em->getConnection()->beginTransaction();
+        try {
+            $this->service()->begin($userId);
+            self::fail('Both setups were stored.');
+        } catch (\DomainException) {
+        }
+        $em->flush();
+        $em->getConnection()->commit();
+        self::assertSame('after', $em->getConnection()->fetchOne('SELECT name FROM escalated_tags'));
         $pending = $other->pendingFor($userId);
         self::assertNotNull($pending);
         self::assertTrue($other->confirm($pending));
+    }
+
+    /** The row keeps its ID, so the entity of the earlier setup must not follow. */
+    public function testAnEarlierReferenceDoesNotConfirmTheNewSetup(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $first = $this->service()->begin($userId)['secret'];
+        $earlier = $this->service()->pendingFor($userId);
+        self::assertNotNull($earlier);
+        $second = $this->service()->begin($userId)['secret'];
+
+        self::assertSame($first, $this->service()->secretOf($earlier));
+        self::assertFalse($this->service()->verifyAndConsume($earlier, $this->code($second)));
+        self::assertFalse($this->service()->confirm($earlier));
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
+        self::assertSame($second, $this->service()->secretOf($pending));
+        self::assertTrue($this->service()->confirm($pending));
+    }
+
+    /** The setup is started again right after the removal has read it. */
+    public function testASetupStartedAgainMeanwhileIsNotRemoved(): void
+    {
+        $this->boot();
+        $userId = (int) $this->agent->getId();
+        $this->service()->begin($userId);
+        static::entityManager()->clear();
+        $this->client->loginUser($this->agent);
+        $newest = '';
+        $this->onceLoaded(static fn (TwoFactor $row): bool => true, static function (TwoFactorService $service) use ($userId, &$newest): void {
+            $newest = $service->begin($userId)['secret'];
+        });
+
+        $this->client->request('POST', self::ENROL.'/disable');
+        self::assertResponseRedirects(self::ENROL);
+        self::assertSame([['code' => TwoFactorService::CHANGED]], $this->flash('errors'));
+        self::assertSame([], $this->flash('success'));
+        static::entityManager()->clear();
+        $pending = $this->service()->pendingFor($userId);
+        self::assertNotNull($pending);
+        self::assertSame($newest, $this->service()->secretOf($pending));
+    }
+
+    public function testAnInertiaRequestOverTheLimitSaysWhenToTryAgain(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        for ($i = 0; $i < 5; ++$i) {
+            $this->inertia('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            self::assertResponseRedirects(self::CHALLENGE);
+        }
+
+        $this->inertia('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseStatusCodeSame(429);
+        self::assertSame('Escalated/Error', $this->body()['component'] ?? null);
+        self::assertGreaterThan(0, (int) $this->client->getResponse()->headers->get('Retry-After'));
     }
 
     /** The limit holds, and waits for nothing, whatever the cache does. */

@@ -21,7 +21,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * controller's JSON error) back and can only show it in a modal over the
  * screen the user was on. The props are the ones Rails and Laravel send:
  * `status` and a generic message. An exception's or a controller's own text
- * never reaches the page.
+ * never reaches the page. A `Retry-After` header is kept.
  *
  * Thrown errors are answered on kernel.exception, after the security
  * listener has turned a refusal into a 403 and after any host listener with
@@ -88,6 +88,7 @@ final class InertiaErrorPageSubscriber implements EventSubscriberInterface
 
         $page = $this->pageFor($event->getRequest(), $status);
         if (null !== $page) {
+            self::keepRetryAfter($page, $throwable instanceof HttpExceptionInterface ? $throwable->getHeaders()['Retry-After'] ?? null : null);
             $event->setResponse($page);
             // An HttpException's status would otherwise be applied on top.
             $event->allowCustomResponseCode();
@@ -108,7 +109,16 @@ final class InertiaErrorPageSubscriber implements EventSubscriberInterface
 
         $page = $this->pageFor($request, $response->getStatusCode());
         if (null !== $page) {
+            self::keepRetryAfter($page, $response->headers->get('Retry-After'));
             $event->setResponse($page);
+        }
+    }
+
+    /** When to try again, for a 429 or 503. */
+    private static function keepRetryAfter(Response $page, string|int|null $retryAfter): void
+    {
+        if (null !== $retryAfter) {
+            $page->headers->set('Retry-After', (string) $retryAfter);
         }
     }
 

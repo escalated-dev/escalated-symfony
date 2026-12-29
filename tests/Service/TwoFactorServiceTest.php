@@ -9,6 +9,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\Query;
 use Doctrine\ORM\QueryBuilder;
+use Doctrine\ORM\UnitOfWork;
 use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
@@ -140,6 +141,7 @@ final class TwoFactorServiceTest extends TestCase
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('createQueryBuilder')->willReturn($builder);
         $em->method('getConnection')->willReturn($connection);
+        $em->method('getUnitOfWork')->willReturn($this->createMock(UnitOfWork::class));
         $metadata = $this->createMock(ClassMetadata::class);
         $metadata->method('setFieldValue')->willReturnCallback(static function (TwoFactor $row, string $field, mixed $value): void {
             (new \ReflectionProperty($row, $field))->setValue($row, $value);

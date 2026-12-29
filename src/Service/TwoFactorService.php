@@ -488,7 +488,14 @@ class TwoFactorService
         }
 
         // Again, as another first attempt may have been stored since.
-        return $add() ? null : max(1, (int) $resetAt() - time());
+        if ($add()) {
+            return null;
+        }
+        if ((int) $connection->fetchOne("SELECT attempts FROM {$table} WHERE user_key = ?", [$userKey]) < self::ATTEMPTS) {
+            throw new \RuntimeException('The attempt was not stored.');
+        }
+
+        return max(1, (int) $resetAt() - time());
     }
 
     /**

@@ -998,7 +998,9 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** A trigger can skip a row without an error. */
-    public function testAnAttemptThatIsNotStoredIsNotTakenForCounted(): void
+    #[TestWith(['INSERT', 0])]
+    #[TestWith(['UPDATE', 1])]
+    public function testAnAttemptThatIsNotStoredIsNotTakenForCounted(string $write, int $stored): void
     {
         $this->boot();
         $this->enrol($this->agent);
@@ -1009,17 +1011,20 @@ final class TwoFactorTest extends EscalatedWebTestCase
         if ($platform instanceof AbstractMySQLPlatform) {
             self::markTestSkipped('A trigger of MySQL cannot skip a row.');
         }
+        for ($i = 0; $i < $stored; ++$i) {
+            self::assertNull($this->service()->countAttempt($enrolment));
+        }
         if ($platform instanceof PostgreSQLPlatform) {
             $connection->executeStatement('CREATE FUNCTION test_skip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$');
         }
-        $connection->executeStatement('CREATE TRIGGER test_skip BEFORE INSERT ON escalated_two_factor_attempts FOR EACH ROW '
+        $connection->executeStatement("CREATE TRIGGER test_skip BEFORE {$write} ON escalated_two_factor_attempts FOR EACH ROW "
             .($platform instanceof PostgreSQLPlatform ? 'EXECUTE FUNCTION test_skip()' : 'BEGIN SELECT RAISE(IGNORE); END'));
 
         try {
             $this->service()->countAttempt($enrolment);
             self::fail('The attempt was taken for counted.');
         } catch (ServiceUnavailableHttpException) {
-            self::assertSame(0, $this->storedAttempts());
+            self::assertSame($stored, $this->storedAttempts());
         } finally {
             if ($platform instanceof PostgreSQLPlatform) {
                 $connection->executeStatement('DROP FUNCTION test_skip CASCADE');

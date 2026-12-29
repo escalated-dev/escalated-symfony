@@ -469,33 +469,32 @@ class TwoFactorService
     {
         // Hashed, as the collation of the table may not tell `a` from `A`.
         $userKey = hash('sha256', $userKey);
-        $now = time();
-        $connection->executeStatement("UPDATE {$table} SET attempts = 0, reset_at = ? WHERE user_key = ? AND reset_at <= ?", [$now + self::ATTEMPT_WINDOW, $userKey, $now]);
-        $add = static fn (): bool => 1 === $connection->executeStatement("UPDATE {$table} SET attempts = attempts + 1 WHERE user_key = ? AND attempts < ?", [$userKey, self::ATTEMPTS]);
-        if ($add()) {
-            return null;
-        }
+        // Again when another request stored the first attempt or began a new window in between.
+        for ($try = 0; $try < 3; ++$try) {
+            $now = time();
+            $connection->executeStatement("UPDATE {$table} SET attempts = 0, reset_at = ? WHERE user_key = ? AND reset_at <= ?", [$now + self::ATTEMPT_WINDOW, $userKey, $now]);
+            if (1 === (int) $connection->executeStatement("UPDATE {$table} SET attempts = attempts + 1 WHERE user_key = ? AND attempts < ?", [$userKey, self::ATTEMPTS])) {
+                return null;
+            }
 
-        $resetAt = static fn (): mixed => $connection->fetchOne("SELECT reset_at FROM {$table} WHERE user_key = ?", [$userKey]);
-        if (false === $resetAt()) {
-            try {
-                $stored = $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW]);
-
-                // A trigger can skip the row without an error.
-                return 1 === (int) $stored ? null : throw new \RuntimeException('The first attempt was not stored.');
-            } catch (UniqueConstraintViolationException) {
+            $stored = $connection->fetchAssociative("SELECT attempts, reset_at FROM {$table} WHERE user_key = ?", [$userKey]);
+            if (false === $stored) {
+                try {
+                    if (1 === (int) $connection->executeStatement("INSERT INTO {$table} (user_key, attempts, reset_at) VALUES (?, 1, ?)", [$userKey, $now + self::ATTEMPT_WINDOW])) {
+                        return null;
+                    }
+                } catch (UniqueConstraintViolationException) {
+                }
+                continue;
+            }
+            $wait = (int) $stored['reset_at'] - time();
+            if ((int) $stored['attempts'] >= self::ATTEMPTS && $wait > 0) {
+                return $wait;
             }
         }
 
-        // Again, as another first attempt may have been stored since.
-        if ($add()) {
-            return null;
-        }
-        if ((int) $connection->fetchOne("SELECT attempts FROM {$table} WHERE user_key = ?", [$userKey]) < self::ATTEMPTS) {
-            throw new \RuntimeException('The attempt was not stored.');
-        }
-
-        return max(1, (int) $resetAt() - time());
+        // For example, a trigger can skip a row without an error.
+        throw new \RuntimeException('The attempt was not stored.');
     }
 
     /**

@@ -148,7 +148,7 @@
 
 ## Quick start
 
-The shared agent and admin pages require `@escalated-dev/escalated` 0.12.14 or later.
+The shared agent and admin pages require `@escalated-dev/escalated` 0.12.16 or later.
 
 The package is not on Packagist, so add the GitHub repository first (`composer update` follows later 0.3.x tags from it):
 

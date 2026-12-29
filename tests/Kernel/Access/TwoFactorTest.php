@@ -1032,25 +1032,50 @@ final class TwoFactorTest extends EscalatedWebTestCase
         }
     }
 
-    /** Of two first attempts, the second may find the row that the first has just stored. */
-    public function testAFirstAttemptStoredMeanwhileIsNotTakenForTheLimit(): void
+    /** @return iterable<string, array{int, \Closure(Connection, string): void, int}> */
+    public static function changesMeanwhile(): iterable
+    {
+        $table = 'escalated_two_factor_attempts';
+        yield 'another first attempt is stored' => [0, static function (Connection $real, string $key) use ($table): void {
+            $real->insert($table, ['user_key' => $key, 'attempts' => 1, 'reset_at' => time() + 60]);
+        }, 2];
+        yield 'a new window begins' => [5, static function (Connection $real, string $key) use ($table): void {
+            $real->update($table, ['attempts' => 1, 'reset_at' => time() + 60], ['user_key' => $key]);
+        }, 2];
+        yield 'the window ends' => [5, static function (Connection $real, string $key) use ($table): void {
+            $real->update($table, ['reset_at' => time() - 1], ['user_key' => $key]);
+        }, 1];
+    }
+
+    /** Another request can change the count between the steps. */
+    #[DataProvider('changesMeanwhile')]
+    public function testAnAttemptIsCountedWhenAnotherRequestChangesTheCount(int $before, \Closure $change, int $after): void
     {
         $this->boot();
         $real = static::entityManager()->getConnection();
+        $key = hash('sha256', 'raced');
+        if ($before > 0) {
+            $real->insert('escalated_two_factor_attempts', ['user_key' => $key, 'attempts' => $before, 'reset_at' => time() + 60]);
+        }
         $raced = false;
         $connection = $this->createMock(Connection::class);
         $connection->method('executeStatement')->willReturnCallback(static fn (string $sql, array $params = []): int => (int) $real->executeStatement($sql, $params));
-        $connection->method('fetchOne')->willReturnCallback(static function (string $sql, array $params = []) use ($real, &$raced): mixed {
-            if (!$raced) {
-                $raced = true;
-                $real->insert('escalated_two_factor_attempts', ['user_key' => $params[0], 'attempts' => 1, 'reset_at' => time() + 60]);
+        $connection->method('fetchAssociative')->willReturnCallback(static function (string $sql, array $params = []) use ($real, $change, $before, $key, &$raced): array|false {
+            $first = !$raced;
+            $raced = true;
+            if ($first && $before > 0) {
+                $change($real, $key);
+            }
+            $row = $real->fetchAssociative($sql, $params);
+            if ($first && 0 === $before) {
+                $change($real, $key);
             }
 
-            return $real->fetchOne($sql, $params);
+            return $row;
         });
 
         self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $connection, 'raced', 'escalated_two_factor_attempts'));
-        self::assertSame(2, (int) $real->fetchOne('SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = ?', [hash('sha256', 'raced')]));
+        self::assertSame($after, (int) $real->fetchOne('SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = ?', [$key]));
     }
 
     /** Whatever the collation: MySQL's default one takes the two for the same. */

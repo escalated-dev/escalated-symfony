@@ -20,6 +20,7 @@ use Escalated\Symfony\Entity\TwoFactor;
 use Escalated\Symfony\Entity\TwoFactorAttempts;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\SecretSealer;
+use Escalated\Symfony\Security\UserKeyResolver;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 
@@ -405,7 +406,8 @@ class TwoFactorService
 
     private static function commitsAtOnce(Connection $connection): bool
     {
-        if ($connection->isTransactionActive()) {
+        // Without auto-commit DBAL opens a transaction as soon as it connects.
+        if ($connection->isTransactionActive() || !$connection->isAutoCommit()) {
             return false;
         }
         if (!$connection->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
@@ -493,7 +495,7 @@ class TwoFactorService
     {
         $twoFactor = $this->find(['userId' => $userId]);
 
-        return true === $twoFactor?->isConfirmed() || (string) $twoFactor?->getUserId() === (string) $userId ? $twoFactor : null;
+        return true === $twoFactor?->isConfirmed() || (string) $twoFactor?->getUserId() === (string) UserKeyResolver::normalize($userId) ? $twoFactor : null;
     }
 
     /**

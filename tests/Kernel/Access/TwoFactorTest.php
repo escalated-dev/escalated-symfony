@@ -1152,6 +1152,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $connection = $this->createMock(Connection::class);
         $connection->method('getDatabasePlatform')->willReturn(new SQLitePlatform());
         $connection->method('getTransactionNestingLevel')->willReturn(0);
+        $connection->method('isAutoCommit')->willReturn(true);
         $refuse = static fn (string $sql): int => str_contains($sql, $table) ? throw new LockWaitTimeoutException($error, null) : 0;
         $connection->method('executeStatement')->willReturnCallback($refuse);
         $connection->method('insert')->willReturnCallback($refuse);
@@ -1297,6 +1298,44 @@ final class TwoFactorTest extends EscalatedWebTestCase
         static::entityManager()->flush();
 
         self::assertSame('host', static::entityManager()->getConnection()->fetchOne('SELECT method FROM escalated_two_factors'));
+    }
+
+    /** DBAL opens the transaction with the first statement only, so none is active before. */
+    public function testAnAttemptIsNotCountedInATransactionThatIsStillToBeOpened(): void
+    {
+        $this->bootWithRowLocks();
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $em = static::entityManager();
+        $host = DriverManager::getConnection($em->getConnection()->getParams(), $em->getConnection()->getConfiguration());
+        $host->setAutoCommit(false);
+        self::assertFalse($host->isTransactionActive());
+
+        try {
+            self::assertNull((new TwoFactorService(new EntityManager($host, $em->getConfiguration(), $em->getEventManager()), new SecretSealer('test')))->countAttempt($enrolment));
+            if ($host->isTransactionActive()) {
+                $host->rollBack();
+            }
+        } finally {
+            $host->close();
+        }
+
+        self::assertSame(1, $this->storedAttempts());
+    }
+
+    /** An integer column stores `007` as 7. */
+    public function testASetupIsFoundByAnIntegerKeyWithLeadingZeros(): void
+    {
+        $this->boot();
+        $key = '00'.$this->agent->getId();
+        $this->service()->begin($key);
+
+        $secret = $this->service()->begin($key)['secret'];
+
+        $pending = $this->service()->pendingFor($key);
+        self::assertNotNull($pending);
+        self::assertSame($secret, $this->service()->secretOf($pending));
     }
 
     /** The host cannot commit it, so the code would work again. */

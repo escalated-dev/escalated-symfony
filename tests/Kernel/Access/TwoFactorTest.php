@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ConnectionException;
 use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
@@ -1411,14 +1412,17 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** Also when the check stores something before it returns an error. */
-    public function testARefusedRemovalUndoesTheCheck(): void
+    #[TestWith([123])]
+    #[TestWith([null], 'the step of the code itself')]
+    public function testARefusedRemovalUndoesTheCheck(?int $step): void
     {
+        $step ??= intdiv(time(), 30);
         $this->boot();
         $this->enrol($this->agent);
         $em = static::entityManager();
         $enrolment = $this->enrolment($this->agent);
         self::assertNotNull($enrolment);
-        $enrolment->setLastUsedStep(123);
+        $enrolment->setLastUsedStep($step);
 
         $errors = $this->service()->removeChecked($enrolment, function (TwoFactor $confirmed): array {
             self::assertTrue($this->service()->useRecoveryCode($confirmed, $this->codes[0]));
@@ -1430,13 +1434,13 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         self::assertSame(['code' => 'Refused.'], $errors);
         self::assertCount(8, $this->service()->recoveryCodesOf($enrolment));
-        self::assertSame(123, $enrolment->getLastUsedStep());
+        self::assertSame($step, $enrolment->getLastUsedStep());
         $em->flush();
         $em->clear();
         $stored = $this->enrolment($this->agent);
         self::assertNotNull($stored);
         self::assertCount(8, $this->service()->recoveryCodesOf($stored));
-        self::assertSame(123, $stored->getLastUsedStep(), 'the change of the host is still saved');
+        self::assertSame($step, $stored->getLastUsedStep(), 'the change of the host is still saved');
     }
 
     /** Between the two reads of an enrolment that the entity manager already has. */
@@ -1552,11 +1556,23 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $connection = static::entityManager()->getConnection();
         $connection->beginTransaction();
 
-        $this->expectException(ServiceUnavailableHttpException::class);
-        $this->service()->removeChecked($enrolment, static function () use ($connection): never {
-            $connection->executeStatement('ROLLBACK');
-            throw new DeadlockException(self::driverError('Deadlock found'), null);
-        });
+        try {
+            $this->service()->removeChecked($enrolment, static function () use ($connection): never {
+                $connection->executeStatement('ROLLBACK');
+                throw new DeadlockException(self::driverError('Deadlock found'), null);
+            });
+            self::fail('The enrolment was removed.');
+        } catch (ServiceUnavailableHttpException) {
+        }
+
+        try {
+            $connection->commit();
+            self::fail('The host takes its transaction for committed.');
+        } catch (ConnectionException) {
+            self::assertTrue($connection->isRollbackOnly());
+        } finally {
+            $connection->close();
+        }
     }
 
     /** SQLite cannot commit while another connection is reading. */

@@ -215,7 +215,11 @@ class TwoFactorService
             try {
                 null === $savepoint ? self::rollBack($connection) : $connection->rollbackSavepoint($savepoint);
             } catch (\Throwable) {
-                // A deadlock on MySQL has ended the transaction, and the savepoint with it.
+                // A deadlock on MySQL has ended the transaction, and the savepoint with it. DBAL does
+                // not notice, so the host must not take a commit for a success.
+                if (null !== $savepoint && $connection->isTransactionActive()) {
+                    $connection->setRollbackOnly();
+                }
             }
 
             // SQLite refuses a commit while another connection is reading.
@@ -330,10 +334,7 @@ class TwoFactorService
             $metadata = $this->em->getClassMetadata(TwoFactor::class);
             foreach ($before as [$entity, $was, $saved]) {
                 foreach (['lastUsedStep', 'sealedRecoveryCodes', 'updatedAt'] as $field) {
-                    $value = $metadata->getFieldValue($was, $field);
-                    if ($value !== $metadata->getFieldValue($entity, $field)) {
-                        $this->setField($entity, $field, $value, $saved[$field] ?? null);
-                    }
+                    $this->setField($entity, $field, $metadata->getFieldValue($was, $field), $saved[$field] ?? null);
                 }
             }
 

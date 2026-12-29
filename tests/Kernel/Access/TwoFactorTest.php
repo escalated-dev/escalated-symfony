@@ -9,6 +9,7 @@ use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Exception\LockWaitTimeoutException;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -1142,12 +1143,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $enrolment = $this->enrolment($this->agent);
         self::assertNotNull($enrolment);
         $real = static::entityManager();
-        $error = new class('database is locked') extends \RuntimeException implements Driver\Exception {
-            public function getSQLState(): ?string
-            {
-                return null;
-            }
-        };
+        $error = self::driverError('database is locked');
         $connection = $this->createMock(Connection::class);
         $connection->method('getDatabasePlatform')->willReturn(new SQLitePlatform());
         $connection->method('transactional')->willReturnCallback(static fn (\Closure $do): mixed => $do($connection));
@@ -1211,6 +1207,60 @@ final class TwoFactorTest extends EscalatedWebTestCase
             $other->rollBack();
             $other->close();
         }
+    }
+
+    /** A restarted setup keeps its row, and an entity manager keeps what it has read. */
+    public function testAnEnrolmentReadAgainIsTheStoredOne(): void
+    {
+        $this->boot();
+        $em = static::entityManager();
+        $id = (int) $this->agent->getId();
+        $this->service()->begin($id);
+        $first = $this->service()->pendingFor($id);
+        self::assertNotNull($first);
+        self::assertSame($first, $this->service()->pendingFor($id));
+        $secret = $first->getSealedSecret();
+        $sealer = static::getContainer()->get(SecretSealer::class);
+        \assert($sealer instanceof SecretSealer);
+        $other = new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration(), $em->getEventManager()), $sealer);
+        $other->begin($id);
+
+        $second = $this->service()->pendingFor($id);
+        self::assertNotNull($second);
+        self::assertNotSame($secret, $second->getSealedSecret());
+        self::assertSame($secret, $first->getSealedSecret());
+        self::assertFalse($this->service()->confirm($first), 'the replaced setup');
+
+        self::assertTrue($other->confirm($other->pendingFor($id) ?? throw new \LogicException('No setup.')));
+        self::assertTrue($this->service()->confirmedFor($id)?->isConfirmed());
+        self::assertNull($this->service()->pendingFor($id));
+    }
+
+    /** InnoDB ends the whole transaction on a deadlock, so the savepoint of the service is gone. */
+    public function testADeadlockInATransactionOfTheHostIsAnsweredWithTryAgain(): void
+    {
+        $this->boot();
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $connection = static::entityManager()->getConnection();
+        $connection->beginTransaction();
+
+        $this->expectException(ServiceUnavailableHttpException::class);
+        $this->service()->removeChecked($enrolment, static function () use ($connection): never {
+            $connection->executeStatement('ROLLBACK');
+            throw new DeadlockException(self::driverError('Deadlock found'), null);
+        });
+    }
+
+    private static function driverError(string $message): Driver\Exception
+    {
+        return new class($message) extends \RuntimeException implements Driver\Exception {
+            public function getSQLState(): ?string
+            {
+                return null;
+            }
+        };
     }
 
     /** `lock_timeout` ends the wait for a row that another transaction holds. */

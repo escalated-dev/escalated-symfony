@@ -197,10 +197,15 @@ class TwoFactorService
     /** The answer when another request was in the way, else the error itself. */
     private static function tryAgain(DriverException $e): \Throwable
     {
-        // DBAL does not know the lock timeout of PostgreSQL as retryable.
-        return $e instanceof RetryableException || '55P03' === $e->getSQLState()
-            ? new ServiceUnavailableHttpException(1, self::CHANGED, $e)
-            : $e;
+        // A deadlock on MySQL removes the savepoints: then the failed rollback to one hides it.
+        for ($cause = $e; null !== $cause; $cause = $cause->getPrevious()) {
+            // DBAL does not know the lock timeout of PostgreSQL as retryable.
+            if ($cause instanceof RetryableException || ($cause instanceof DriverException && '55P03' === $cause->getSQLState())) {
+                return new ServiceUnavailableHttpException(1, self::CHANGED, $e);
+            }
+        }
+
+        return $e;
     }
 
     /**
@@ -401,7 +406,7 @@ class TwoFactorService
      */
     public function enrolmentFor(int|string $userId): ?TwoFactor
     {
-        $twoFactor = $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId]);
+        $twoFactor = $this->find(['userId' => $userId]);
 
         return true === $twoFactor?->isConfirmed() || (string) $twoFactor?->getUserId() === (string) $userId ? $twoFactor : null;
     }
@@ -500,7 +505,38 @@ class TwoFactorService
             return null;
         }
 
-        return $this->em->getRepository(TwoFactor::class)->findOneBy(['userId' => $userId, 'isEnabled' => true]);
+        return $this->find(['userId' => $userId, 'isEnabled' => true]);
+    }
+
+    /**
+     * The row as it is stored. The entity manager gives back an entity it has
+     * read before, unchanged, although a new setup may have replaced it in the
+     * same row. That one stays as it is, so it no longer matches.
+     *
+     * @param array<string, mixed> $criteria
+     */
+    private function find(array $criteria): ?TwoFactor
+    {
+        $known = $this->em->getUnitOfWork()->getIdentityMap()[TwoFactor::class] ?? [];
+        $repository = $this->em->getRepository(TwoFactor::class);
+        $twoFactor = $repository->findOneBy($criteria);
+        if (null === $twoFactor || !\in_array($twoFactor, $known, true)) {
+            return $twoFactor;
+        }
+
+        $stored = $this->em->createQueryBuilder()
+            ->select('t')
+            ->from(TwoFactor::class, 't')
+            ->where('t.id = :id')
+            ->setParameter('id', $twoFactor->getId())
+            ->getQuery()
+            ->getArrayResult()[0] ?? null;
+        if (null !== $stored && self::isAsRead($twoFactor, $stored)) {
+            return $twoFactor;
+        }
+        $this->em->detach($twoFactor);
+
+        return $repository->findOneBy($criteria);
     }
 
     public function pendingFor(int|string|null $userId): ?TwoFactor

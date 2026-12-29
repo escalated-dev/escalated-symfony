@@ -137,6 +137,9 @@ class TwoFactorService
         if (!$stored) {
             throw new \DomainException('The two-factor setup was changed at the same moment.');
         }
+        if (null !== $twoFactor) {
+            $this->forget($twoFactor);
+        }
 
         return ['secret' => $secret, 'recovery_codes' => $codes];
     }
@@ -294,35 +297,61 @@ class TwoFactorService
      */
     public function removeChecked(TwoFactor $twoFactor, callable $check): ?array
     {
-        return $this->transactional(function () use ($twoFactor, $check): ?array {
-            $id = $twoFactor->getId();
-            $current = $this->locked($id);
-            if (null === $current && null === $this->enrolmentFor($twoFactor->getUserId())) {
+        $before = clone $twoFactor;
+        try {
+            $errors = $this->transactional(function () use ($twoFactor, $check): ?array {
+                $current = $this->locked($twoFactor->getId());
+                if (null === $current && null === $this->enrolmentFor($twoFactor->getUserId())) {
+                    return null;
+                }
+                // Not the enrolment the user meant: a new setup has another ID or secret.
+                if (null === $current || !self::isAsRead($twoFactor, $current)) {
+                    return ['code' => self::CHANGED];
+                }
+                $errors = $current['isEnabled'] ? $check($twoFactor) : null;
+                if (null !== $errors) {
+                    return $errors;
+                }
+
+                $this->delete($twoFactor);
+
                 return null;
-            }
-            // Not the enrolment the user meant: a new setup has another ID or secret.
-            if (null === $current || !self::isAsRead($twoFactor, $current)) {
-                return ['code' => self::CHANGED];
-            }
-            $errors = $current['isEnabled'] ? $check($twoFactor) : null;
-            if (null !== $errors) {
-                return $errors;
+            });
+        } catch (\Throwable $e) {
+            // The code `$check` accepted is not used up after all.
+            $metadata = $this->em->getClassMetadata(TwoFactor::class);
+            foreach (['lastUsedStep', 'sealedRecoveryCodes', 'updatedAt'] as $field) {
+                $value = $metadata->getFieldValue($before, $field);
+                if ($value !== $metadata->getFieldValue($twoFactor, $field)) {
+                    $this->setStored($twoFactor, [$field => $value]);
+                }
             }
 
-            $this->delete($twoFactor);
+            throw $e;
+        }
+        if (null === $errors) {
+            $this->forget($twoFactor);
+        }
 
-            return null;
-        });
+        return $errors;
+    }
+
+    /**
+     * The entity manager must not give back or save the deleted enrolment. Only
+     * once it is deleted: after an error the host's own changes stay pending.
+     */
+    private function forget(TwoFactor $twoFactor): void
+    {
+        // The managed one may be another object.
+        $managed = $this->em->getUnitOfWork()->tryGetById($twoFactor->getId(), TwoFactor::class);
+        if ($managed instanceof TwoFactor) {
+            $this->em->detach($managed);
+        }
     }
 
     /** Delete the row, which must be locked and as read. */
     private function delete(TwoFactor $twoFactor): void
     {
-        // Before the delete, as after a rollback it is read anew; the managed one may be another object.
-        $managed = $this->em->getUnitOfWork()->tryGetById($twoFactor->getId(), TwoFactor::class);
-        if ($managed instanceof TwoFactor) {
-            $this->em->detach($managed);
-        }
         $deleted = $this->em->createQueryBuilder()
             ->delete(TwoFactor::class, 't')
             ->where('t.id = :id')
@@ -350,7 +379,7 @@ class TwoFactorService
         $own = null;
         try {
             if (self::commitsAtOnce($connection)) {
-                return $this->count($connection, (string) $confirmed->getUserId());
+                return $this->count($connection, (string) $confirmed->getUserId(), $this->table(TwoFactorAttempts::class));
             }
             if ($connection->getDatabasePlatform() instanceof SQLitePlatform) {
                 // It has one writer: either the count or the open transaction would fail.
@@ -358,16 +387,7 @@ class TwoFactorService
             }
             $own = self::another($connection);
 
-            if ($connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
-                // Without the role of the host it may not see the schema, and find another table.
-                $table = 'SELECT CAST(to_regclass(?) AS oid)';
-                $name = [$this->table(TwoFactorAttempts::class)];
-                if ($connection->fetchOne($table, $name) !== $own->fetchOne($table, $name)) {
-                    throw new \RuntimeException('The table of the attempts is another one on a new connection.');
-                }
-            }
-
-            return $this->count($own, (string) $confirmed->getUserId());
+            return $this->count($own, (string) $confirmed->getUserId(), $this->qualifiedTable($connection));
         } catch (\Throwable $e) {
             throw new ServiceUnavailableHttpException($e instanceof RetryableException ? 1 : self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted, so no code was checked.', $e);
         } finally {
@@ -403,24 +423,36 @@ class TwoFactorService
         }
         $another = DriverManager::getConnection($params, $connection->getConfiguration());
         $another->setAutoCommit(true);
-        // The host may have changed the database or schema since it connected, for example per tenant.
+        // The host may have changed the database since it connected, for example per tenant.
         $platform = $connection->getDatabasePlatform();
         if ($platform instanceof AbstractMySQLPlatform) {
             $another->executeStatement('SET autocommit = 1');
             $another->executeStatement('USE '.$platform->quoteSingleIdentifier((string) $connection->fetchOne('SELECT DATABASE()')));
-        } elseif ($platform instanceof PostgreSQLPlatform) {
-            // The schemas, not the setting: "$user" in it depends on the role.
-            $schemas = $connection->fetchOne("SELECT string_agg(quote_ident(s.name), ', ' ORDER BY s.position) FROM unnest(current_schemas(false)) WITH ORDINALITY AS s (name, position)");
-            $another->executeStatement("SELECT set_config('search_path', ?, false)", [(string) $schemas]);
         }
 
         return $another;
     }
 
-    /** Each step is one conditional write, so simultaneous requests cannot share an attempt. */
-    private function count(Connection $connection, string $userKey): ?int
+    /**
+     * The table of the attempts as the host's connection finds it. On
+     * PostgreSQL with its schema, which the host may have changed since it
+     * connected. Not set on the new connection: a pooler such as PgBouncer may
+     * run each statement in another session.
+     */
+    private function qualifiedTable(Connection $connection): string
     {
         $table = $this->table(TwoFactorAttempts::class);
+        if (!$connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            return $table;
+        }
+        $qualified = $connection->fetchOne("SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(?)", [$table]);
+
+        return \is_string($qualified) ? $qualified : throw new \RuntimeException('The table of the attempts was not found.');
+    }
+
+    /** Each step is one conditional write, so simultaneous requests cannot share an attempt. */
+    private function count(Connection $connection, string $userKey, string $table): ?int
+    {
         // Hashed, as the collation of the table may not tell `a` from `A`.
         $userKey = hash('sha256', $userKey);
         $now = time();
@@ -533,16 +565,25 @@ class TwoFactorService
             return false;
         }
 
-        // Stored, so in the entity too, as saved values: a later flush must not write them again.
+        $this->setStored($twoFactor, $new);
+
+        return true;
+    }
+
+    /**
+     * Put stored values in the entity, as saved ones: a later flush must not write them again.
+     *
+     * @param array<string, mixed> $values
+     */
+    private function setStored(TwoFactor $twoFactor, array $values): void
+    {
         $managed = $this->em->contains($twoFactor);
-        foreach ($new as $field => $value) {
+        foreach ($values as $field => $value) {
             $this->em->getClassMetadata(TwoFactor::class)->setFieldValue($twoFactor, $field, $value);
             if ($managed) {
                 $this->em->getUnitOfWork()->setOriginalEntityProperty(spl_object_id($twoFactor), $field, $value);
             }
         }
-
-        return true;
     }
 
     public function confirmedFor(int|string|null $userId): ?TwoFactor
@@ -571,17 +612,16 @@ class TwoFactorService
             return $twoFactor;
         }
 
-        $stored = $this->em->createQueryBuilder()
-            ->select('t')
-            ->from(TwoFactor::class, 't')
-            ->where('t.id = :id')
-            ->setParameter('id', $twoFactor->getId())
-            ->getQuery()
-            ->getArrayResult()[0] ?? null;
+        // By the same criteria, not the ID: a new setup may have replaced it since.
+        $metadata = $this->em->getClassMetadata(TwoFactor::class);
+        $query = $this->em->createQueryBuilder()->select('t')->from(TwoFactor::class, 't');
+        foreach ($criteria as $field => $value) {
+            $query->andWhere("t.{$field} = :{$field}")->setParameter($field, $value, $metadata->getTypeOfField($field));
+        }
+        $stored = $query->getQuery()->getArrayResult()[0] ?? null;
         if (null === $stored) {
             return null;
         }
-        $metadata = $this->em->getClassMetadata(TwoFactor::class);
         $copy = clone $twoFactor;
         $same = self::isAsRead($twoFactor, $stored);
         foreach ($stored as $field => $value) {

@@ -10,14 +10,17 @@ use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\Driver\Middleware\AbstractDriverMiddleware;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DeadlockException;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\LockWaitTimeoutException;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
+use Doctrine\ORM\Decorator\EntityManagerDecorator;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\Event\PostLoadEventArgs;
+use Doctrine\ORM\QueryBuilder;
 use Doctrine\ORM\UnitOfWork;
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Tag;
@@ -1010,7 +1013,7 @@ final class TwoFactorTest extends EscalatedWebTestCase
             return $real->fetchOne($sql, $params);
         });
 
-        self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $connection, 'raced'));
+        self::assertNull((new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $connection, 'raced', 'escalated_two_factor_attempts'));
         self::assertSame(2, (int) $real->fetchOne('SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = ?', [hash('sha256', 'raced')]));
     }
 
@@ -1021,11 +1024,11 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $count = new \ReflectionMethod(TwoFactorService::class, 'count');
         $connection = static::entityManager()->getConnection();
         for ($i = 0; $i < 5; ++$i) {
-            self::assertNull($count->invoke($this->service(), $connection, 'AgentA'));
+            self::assertNull($count->invoke($this->service(), $connection, 'AgentA', 'escalated_two_factor_attempts'));
         }
 
-        self::assertNotNull($count->invoke($this->service(), $connection, 'AgentA'));
-        self::assertNull($count->invoke($this->service(), $connection, 'agenta'));
+        self::assertNotNull($count->invoke($this->service(), $connection, 'AgentA', 'escalated_two_factor_attempts'));
+        self::assertNull($count->invoke($this->service(), $connection, 'agenta', 'escalated_two_factor_attempts'));
     }
 
     /** With a write-ahead log the count itself would succeed, and the check after it fail. */
@@ -1272,6 +1275,65 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         self::assertNotNull($this->service()->pendingFor($id));
         self::assertNull($this->service()->confirmedFor($id));
+    }
+
+    public function testAChangeOfTheHostStaysPendingWhenTheDeleteFails(): void
+    {
+        $this->boot();
+        $id = (int) $this->agent->getId();
+        $this->service()->begin($id);
+        $this->holdEnrolments();
+        $pending = $this->service()->pendingFor($id);
+        self::assertNotNull($pending);
+        $pending->setMethod('host');
+
+        foreach ([fn () => $this->service()->begin($id), fn () => $this->service()->removeChecked($pending, static fn (): ?array => null)] as $do) {
+            try {
+                $do();
+                self::fail('The enrolment was deleted.');
+            } catch (DriverException) {
+            }
+        }
+        static::entityManager()->flush();
+
+        self::assertSame('host', static::entityManager()->getConnection()->fetchOne('SELECT method FROM escalated_two_factors'));
+    }
+
+    /** Between the two reads of an enrolment that the entity manager already has. */
+    public function testASetupReplacedWhileItIsReadIsStillFound(): void
+    {
+        $this->boot();
+        $em = static::entityManager();
+        $id = (int) $this->agent->getId();
+        $this->service()->begin($id);
+        $first = $this->service()->pendingFor($id);
+        self::assertNotNull($first);
+        $sealer = static::getContainer()->get(SecretSealer::class);
+        \assert($sealer instanceof SecretSealer);
+        $replace = static fn (): array => (new TwoFactorService(new EntityManager($em->getConnection(), $em->getConfiguration(), $em->getEventManager()), $sealer))->begin($id);
+        $between = new class($em, $replace) extends EntityManagerDecorator {
+            public ?string $secret = null;
+
+            public function __construct(EntityManagerInterface $wrapped, private readonly \Closure $replace)
+            {
+                parent::__construct($wrapped);
+            }
+
+            public function createQueryBuilder(): QueryBuilder
+            {
+                $this->secret ??= ($this->replace)()['secret'];
+
+                return parent::createQueryBuilder();
+            }
+        };
+        $service = new TwoFactorService($between, $sealer);
+
+        $found = $service->enrolmentFor($id);
+
+        self::assertNotNull($found);
+        self::assertNotNull($between->secret);
+        self::assertNotSame($first->getId(), $found->getId());
+        self::assertSame($between->secret, $service->secretOf($found));
     }
 
     public function testARemovedEnrolmentIsForgottenWhenItHadChanged(): void

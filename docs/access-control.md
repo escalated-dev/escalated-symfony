@@ -135,7 +135,9 @@ With the switch on:
   transaction open, this uses a second database connection, so that a rollback
   does not undo the count; when that fails, the answer is 503 and no code is
   checked. On SQLite it cannot work: leave the two-factor routes out of such a
-  transaction.
+  transaction. Open such a transaction through Doctrine: one started with a
+  `BEGIN` statement or on the native connection is not noticed, and may be
+  committed early.
 - **One enrolment per user.** With text user keys (`ESCALATED_USER_KEY_TYPE`),
   give the user columns a binary collation (`utf8mb4_bin` on MySQL) when keys
   can differ only in case. Otherwise the database takes the two for one user:

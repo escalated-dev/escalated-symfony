@@ -473,7 +473,7 @@ class TwoFactorService
         for ($try = 0; $try < 3; ++$try) {
             $now = time();
             $connection->executeStatement("UPDATE {$table} SET attempts = 0, reset_at = ? WHERE user_key = ? AND reset_at <= ?", [$now + self::ATTEMPT_WINDOW, $userKey, $now]);
-            if (1 === (int) $connection->executeStatement("UPDATE {$table} SET attempts = attempts + 1 WHERE user_key = ? AND attempts < ?", [$userKey, self::ATTEMPTS])) {
+            if (1 === (int) $connection->executeStatement("UPDATE {$table} SET attempts = attempts + 1 WHERE user_key = ? AND attempts < ? AND reset_at > ?", [$userKey, self::ATTEMPTS, $now])) {
                 return null;
             }
 

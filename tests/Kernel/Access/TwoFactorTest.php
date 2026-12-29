@@ -1078,6 +1078,25 @@ final class TwoFactorTest extends EscalatedWebTestCase
         self::assertSame($after, (int) $real->fetchOne('SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = ?', [$key]));
     }
 
+    /** A trigger can skip the write that begins the new window and let the next one through. */
+    public function testAnAttemptIsNotCountedInAWindowThatIsOver(): void
+    {
+        $this->boot();
+        $real = static::entityManager()->getConnection();
+        $key = hash('sha256', 'over');
+        $real->insert('escalated_two_factor_attempts', ['user_key' => $key, 'attempts' => 1, 'reset_at' => time() - 1]);
+        $connection = $this->createMock(Connection::class);
+        $connection->method('executeStatement')->willReturnCallback(static fn (string $sql, array $params = []): int => str_contains($sql, 'SET attempts = 0') ? 0 : (int) $real->executeStatement($sql, $params));
+        $connection->method('fetchAssociative')->willReturnCallback(static fn (string $sql, array $params = []): array|false => $real->fetchAssociative($sql, $params));
+
+        try {
+            (new \ReflectionMethod(TwoFactorService::class, 'count'))->invoke($this->service(), $connection, 'over', 'escalated_two_factor_attempts');
+            self::fail('The attempt was counted in a window that is over.');
+        } catch (\RuntimeException) {
+            self::assertSame(1, (int) $real->fetchOne('SELECT attempts FROM escalated_two_factor_attempts WHERE user_key = ?', [$key]));
+        }
+    }
+
     /** Whatever the collation: MySQL's default one takes the two for the same. */
     public function testUserKeysThatDifferInCaseAreCountedApart(): void
     {

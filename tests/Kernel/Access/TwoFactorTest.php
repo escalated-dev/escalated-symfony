@@ -956,6 +956,53 @@ final class TwoFactorTest extends EscalatedWebTestCase
         }
     }
 
+    public function testAttemptsThePoolMissedCountWhenTheHostRollsBack(): void
+    {
+        $this->bootWithPool();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $open = false;
+        $this->beginBeforeTheController($open);
+        for ($i = 0; $i < 4; ++$i) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            self::assertResponseStatusCodeSame(303);
+        }
+        // As if the pool had been down until now.
+        static::getContainer()->get('test.attempts_pool')->clear();
+
+        $open = true;
+        foreach ([303, 429, 429] as $status) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            self::assertResponseStatusCodeSame($status);
+            $this->rollBack();
+        }
+    }
+
+    /** Else the row would refuse for longer than `Retry-After` says. */
+    public function testAnAttemptThePoolRefusesIsNotCountedInTheRow(): void
+    {
+        $this->bootWithPool();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $open = true;
+        $this->beginBeforeTheController($open);
+        for ($i = 0; $i < 5; ++$i) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            $this->rollBack();
+        }
+        $open = false;
+        for ($i = 0; $i < 5; ++$i) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            self::assertResponseStatusCodeSame(429);
+        }
+        self::assertSame(0, (int) static::entityManager()->getConnection()->fetchOne('SELECT attempts FROM escalated_two_factors'));
+
+        // The pool's window is over.
+        static::getContainer()->get('test.attempts_pool')->clear();
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
+        self::assertResponseRedirects(self::DASHBOARD);
+    }
+
     public static function mixes(): iterable
     {
         yield 'kept, then rolled back' => [4, 1, true];

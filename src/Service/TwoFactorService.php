@@ -276,23 +276,34 @@ class TwoFactorService
             ->setParameter('limit', self::ATTEMPTS)
             ->getQuery()
             ->execute();
-        if (1 === $counted) {
-            return $this->countInCache($confirmed, $mayRollBack, $now);
-        }
-
-        $resetAt = $this->em->createQueryBuilder()
-            ->select('t.attemptsResetAt')
+        $row = $this->em->createQueryBuilder()
+            ->select('t.attempts', 't.attemptsResetAt')
             ->from(TwoFactor::class, 't')
             ->where('t.id = :id')
             ->setParameter('id', $id)
             ->getQuery()
-            ->getSingleColumnResult();
+            ->getArrayResult()[0] ?? null;
+        if (1 !== $counted) {
+            return max(1, (int) ($row['attemptsResetAt'] ?? 0) - $now);
+        }
 
-        return max(1, (int) ($resetAt[0] ?? 0) - $now);
+        $wait = $this->countInCache($confirmed, $mayRollBack, (int) ($row['attempts'] ?? 0), $now);
+        if (null !== $wait) {
+            // No code is checked, so it must not count towards the row's window either.
+            $this->em->createQueryBuilder()
+                ->update(TwoFactor::class, 't')
+                ->set('t.attempts', 't.attempts - 1')
+                ->where('t.id = :id')
+                ->setParameter('id', $id)
+                ->getQuery()
+                ->execute();
+        }
+
+        return $wait;
     }
 
     /** A pool that does not store the attempt is only accepted while the row keeps the count. */
-    private function countInCache(TwoFactor $confirmed, bool $mayRollBack, int $now): ?int
+    private function countInCache(TwoFactor $confirmed, bool $mayRollBack, int $inRow, int $now): ?int
     {
         // For a pool in this database: a failed statement must not end the transaction.
         $connection = $this->em->getConnection();
@@ -302,6 +313,11 @@ class TwoFactorService
             // The secret, as another database behind the same pool can have the same ID.
             $limiter = $this->limiter?->create('enrolment-'.hash('sha256', (string) $confirmed->getSealedSecret()));
             $limit = $limiter?->consume();
+            // Attempts the row has and the pool missed, for example while it was down.
+            $missed = true === $limit?->isAccepted() && $mayRollBack ? $inRow - self::ATTEMPTS + $limit->getRemainingTokens() : 0;
+            if ($missed > 0) {
+                $limit = $limiter->consume($missed);
+            }
             // A cache pool does not report a failed write, but then has the attempt left.
             if (true === $limit?->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens()) {
                 $limit = null;

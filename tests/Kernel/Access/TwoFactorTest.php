@@ -37,6 +37,7 @@ use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 /**
@@ -1063,6 +1064,65 @@ final class TwoFactorTest extends EscalatedWebTestCase
 
         self::assertSame(1, $this->storedAttempts());
         self::assertSame($before, $row());
+    }
+
+    /** From REPEATABLE READ on, PostgreSQL refuses to lock a row that changed since the transaction read it. */
+    public function testASimultaneousChangeIsAnsweredWithTryAgain(): void
+    {
+        $this->boot();
+        $connection = static::entityManager()->getConnection();
+        if (!$connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            self::markTestSkipped('PostgreSQL only.');
+        }
+        $this->enrol($this->agent);
+        $connection->executeStatement('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        $connection->beginTransaction();
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $other = DriverManager::getConnection($connection->getParams(), $connection->getConfiguration());
+        $other->executeStatement('UPDATE escalated_two_factors SET last_used_step = 1');
+        $other->close();
+
+        try {
+            $this->service()->useRecoveryCode($enrolment, $this->codes[0]);
+            self::fail('The code was accepted.');
+        } catch (ServiceUnavailableHttpException $e) {
+            self::assertSame(TwoFactorService::CHANGED, $e->getMessage());
+        } finally {
+            $this->rollBack();
+        }
+        self::assertCount(8, $this->service()->recoveryCodesOf($this->enrolment($this->agent) ?? throw new \LogicException('No enrolment.')));
+    }
+
+    /** A host with a schema or database per tenant selects it on the connection. */
+    public function testAttemptsAreCountedInTheSchemaTheHostSelected(): void
+    {
+        $this->bootWithRowLocks();
+        $this->enrol($this->agent);
+        $enrolment = $this->enrolment($this->agent);
+        self::assertNotNull($enrolment);
+        $connection = static::entityManager()->getConnection();
+        $postgres = $connection->getDatabasePlatform() instanceof PostgreSQLPlatform;
+        $tenant = 'escalated_tenant_test';
+        $default = $postgres ? 'public' : (string) $connection->fetchOne('SELECT DATABASE()');
+        $table = '.escalated_two_factor_attempts';
+        $connection->executeStatement("DROP SCHEMA IF EXISTS {$tenant}".($postgres ? ' CASCADE' : ''));
+        $connection->executeStatement("CREATE SCHEMA {$tenant}");
+        try {
+            $connection->executeStatement("CREATE TABLE {$tenant}{$table} ".($postgres ? "(LIKE {$default}{$table} INCLUDING ALL)" : "LIKE {$default}{$table}"));
+            $connection->executeStatement($postgres ? "SET search_path = {$tenant}, public" : "USE {$tenant}");
+            $connection->beginTransaction();
+
+            self::assertNull($this->service()->countAttempt($enrolment));
+
+            $connection->rollBack();
+            self::assertSame(1, (int) $connection->fetchOne("SELECT SUM(attempts) FROM {$tenant}{$table}"));
+            self::assertSame(0, (int) $connection->fetchOne("SELECT COUNT(*) FROM {$default}{$table}"));
+        } finally {
+            $this->rollBack();
+            $connection->executeStatement($postgres ? 'SET search_path = public' : "USE {$default}");
+            $connection->executeStatement("DROP SCHEMA {$tenant}".($postgres ? ' CASCADE' : ''));
+        }
     }
 
     /** No transaction of DBAL is open there, but nothing is committed either. */

@@ -136,6 +136,30 @@ final class MigrationsTest extends EscalatedKernelTestCase
         $add(1, false);
     }
 
+    /** With text user keys, MySQL's default collation takes `AgentA` and `agenta` for one user. */
+    public function testMigratingRefusesToMergeEnrolmentsOfDifferentUsers(): void
+    {
+        $connection = self::getContainer()->get('doctrine.dbal.default_connection');
+        \assert($connection instanceof \Doctrine\DBAL\Connection);
+        if (!$connection->getDatabasePlatform() instanceof \Doctrine\DBAL\Platforms\AbstractMySQLPlatform) {
+            self::markTestSkipped('MySQL only.');
+        }
+        $migrate = fn (string $version): int => $this->console(['command' => 'doctrine:migrations:migrate', 'version' => $version, '--no-interaction' => true]);
+        self::assertSame(0, $migrate('Escalated\Symfony\Migrations\Version20261214000002'));
+        $connection->executeStatement('ALTER TABLE escalated_two_factors MODIFY user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL');
+        foreach (['AgentA', 'agenta'] as $user) {
+            $connection->insert('escalated_two_factors', ['user_id' => $user, 'method' => 'totp', 'is_enabled' => 1, 'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00']);
+        }
+
+        self::assertNotSame(0, $migrate('latest'));
+        self::assertStringContainsString('utf8mb4_bin', $this->console->getDisplay());
+        self::assertSame(2, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+
+        $connection->executeStatement('ALTER TABLE escalated_two_factors MODIFY user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
+        self::assertSame(0, $migrate('latest'), $this->console->getDisplay());
+        self::assertSame(2, (int) $connection->fetchOne('SELECT COUNT(*) FROM escalated_two_factors'));
+    }
+
     /**
      * @param array<string, mixed> $input
      */

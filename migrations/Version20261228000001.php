@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Migrations;
 
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\PrefixedMigration;
 
@@ -21,8 +22,14 @@ final class Version20261228000001 extends PrefixedMigration
 
     public function up(Schema $schema): void
     {
-        // Runs before the schema changes below. MySQL needs the inner derived table.
         $name = $this->table('two_factors');
+        // Users whose keys only the collation takes for the same must not lose their enrolment.
+        $this->abortIf(
+            $this->platform instanceof AbstractMySQLPlatform && 0 !== (int) $this->connection->fetchOne("SELECT COUNT(DISTINCT HEX(user_id)) - COUNT(DISTINCT user_id) FROM {$name}"),
+            "Some keys in {$name}.user_id differ only in a way its collation ignores, such as the case. Give the column a binary collation (utf8mb4_bin) and migrate again.",
+        );
+
+        // Runs before the schema changes below. MySQL needs the inner derived table.
         $this->addSql("DELETE FROM {$name} WHERE id NOT IN (SELECT keep_id FROM (SELECT COALESCE(MIN(CASE WHEN is_enabled THEN id END), MAX(id)) AS keep_id FROM {$name} GROUP BY user_id) kept)");
 
         $table = $schema->getTable($name);

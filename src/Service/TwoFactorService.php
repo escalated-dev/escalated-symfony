@@ -7,9 +7,11 @@ namespace Escalated\Symfony\Service;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\RetryableException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
@@ -150,7 +152,8 @@ class TwoFactorService
 
         $connection = $this->em->getConnection();
         if (!$connection->isTransactionActive()) {
-            $connection->insert($this->table(TwoFactor::class), $values, $types);
+            // A transaction, as the driver options may turn off the commit of a single statement.
+            $connection->transactional(fn (): int => (int) $connection->insert($this->table(TwoFactor::class), $values, $types));
 
             return;
         }
@@ -163,6 +166,25 @@ class TwoFactorService
             throw $e;
         }
         $connection->releaseSavepoint('escalated_two_factor');
+    }
+
+    /**
+     * @template T
+     *
+     * @param callable(): T $do
+     *
+     * @return T
+     *
+     * @throws ServiceUnavailableHttpException when the database refuses it because of a simultaneous
+     *                                         change, as PostgreSQL does from REPEATABLE READ on
+     */
+    private function transactional(callable $do): mixed
+    {
+        try {
+            return $this->em->getConnection()->transactional($do(...));
+        } catch (RetryableException $e) {
+            throw new ServiceUnavailableHttpException(1, self::CHANGED, $e);
+        }
     }
 
     /**
@@ -211,7 +233,7 @@ class TwoFactorService
      */
     public function removeChecked(TwoFactor $twoFactor, callable $check): ?array
     {
-        return $this->em->getConnection()->transactional(function () use ($twoFactor, $check): ?array {
+        return $this->transactional(function () use ($twoFactor, $check): ?array {
             $id = $twoFactor->getId();
             $current = $this->locked($id);
             if (null === $current && null === $this->enrolmentFor($twoFactor->getUserId())) {
@@ -302,8 +324,13 @@ class TwoFactorService
         }
         $another = DriverManager::getConnection($params, $connection->getConfiguration());
         $another->setAutoCommit(true);
-        if ($connection->getDatabasePlatform() instanceof AbstractMySQLPlatform) {
+        // The host may have changed the database or schema since it connected, for example per tenant.
+        $platform = $connection->getDatabasePlatform();
+        if ($platform instanceof AbstractMySQLPlatform) {
             $another->executeStatement('SET autocommit = 1');
+            $another->executeStatement('USE '.$platform->quoteSingleIdentifier((string) $connection->fetchOne('SELECT DATABASE()')));
+        } elseif ($platform instanceof PostgreSQLPlatform) {
+            $another->executeStatement("SELECT set_config('search_path', ?, false)", [$connection->fetchOne("SELECT current_setting('search_path')")]);
         }
 
         return $another;
@@ -395,7 +422,7 @@ class TwoFactorService
      */
     private function useLocked(TwoFactor $twoFactor, callable $use): bool
     {
-        return $this->em->getConnection()->transactional(function () use ($twoFactor, $use): bool {
+        return $this->transactional(function () use ($twoFactor, $use): bool {
             $current = $this->locked($twoFactor->getId());
             if (null === $current || !self::isAsRead($twoFactor, $current)) {
                 return false;

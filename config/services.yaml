@@ -107,7 +107,7 @@ services:
         class: Symfony\Component\RateLimiter\Storage\CacheStorage
         arguments: ['@escalated.guest_rate_limit.cache']
 
-    # Only used while the host has a transaction open, see TwoFactorService::countAttempt().
+    # The second count, which a rollback does not undo, see TwoFactorService::countAttempt().
     escalated.two_factor.limiter:
         class: Symfony\Component\RateLimiter\RateLimiterFactory
         arguments:

@@ -131,10 +131,11 @@ With the switch on:
   Recovery codes work once.
 - **Throttled.** The challenge and `disable` share a limit of 5 attempts per
   minute per user, counted on the enrolment; the sixth answers 429 with
-  `Retry-After`. While your application has a database transaction open, the
-  attempts are also counted in `guest_rate_limit.cache_pool`, so that a
-  rollback does not undo the count; that pool must not store through the same
-  database connection, and when it stores nothing the code is refused with 503.
+  `Retry-After`. The attempts are also counted in
+  `guest_rate_limit.cache_pool`, so that a rollback by your application does
+  not undo the count. Use a persistent pool, shared between servers, that does
+  not store through the same database connection. While your application has a
+  transaction open and the pool stores nothing, the code is refused with 503.
 - **Every sign-in is challenged.** The host firewall's `LoginSuccessEvent` and
   `LogoutEvent` clear the mark (`EventSubscriber\TwoFactorSubscriber`), so a
   new login, including one through SSO, is challenged again. Escalated does

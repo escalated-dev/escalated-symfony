@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Controller;
 
 use Escalated\Symfony\Entity\TwoFactor;
+use Escalated\Symfony\EventSubscriber\TwoFactorSubscriber;
+use Escalated\Symfony\Security\TwoFactorSession;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -82,6 +84,16 @@ trait ChecksTwoFactorCode
         return $usingRecovery
             ? ['recovery_code' => 'That recovery code is not valid.']
             : ['code' => 'That code is not valid. If you have just used it, wait for the next one.'];
+    }
+
+    /** Mark the session as passed, noting on the request when that is new ({@see TwoFactorSubscriber}). */
+    private static function passTwoFactor(Request $request, int|string $userKey): void
+    {
+        $session = $request->getSession();
+        if (!TwoFactorSession::passed($session, $userKey)) {
+            $request->attributes->set(TwoFactorSubscriber::PASSED_NOW, true);
+        }
+        TwoFactorSession::markPassed($session, $userKey);
     }
 
     /**

@@ -26,8 +26,12 @@ use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Component\Cache\Adapter\NullAdapter;
 use Symfony\Component\Cache\CacheItem;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
+use Symfony\Component\HttpKernel\Event\ExceptionEvent;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 /**
  * Two-factor authentication behind the install-level switch
@@ -883,26 +887,10 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** The limit holds, and waits for nothing, whatever the cache does. */
-    public function testAttemptsAreCountedWithoutTheCachePool(): void
+    #[DataProvider('brokenPools')]
+    public function testAttemptsAreCountedWithABrokenPool(bool $throws): void
     {
-        $this->boot(['access' => ['two_factor' => true], 'guest_rate_limit' => ['cache_pool' => 'test.dropping_pool']], [
-            'framework' => ['cache' => ['pools' => ['test.dropping_pool' => ['adapter' => 'cache.adapter.filesystem']]]],
-        ]);
-        $pool = new class extends NullAdapter {
-            public int $used = 0;
-
-            public function getItem(mixed $key): CacheItem
-            {
-                ++$this->used;
-
-                return parent::getItem($key);
-            }
-
-            public function reset(): void
-            {
-            }
-        };
-        static::getContainer()->set('test.dropping_pool', $pool);
+        $this->bootWithPool($this->brokenPool($throws));
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
 
@@ -912,7 +900,6 @@ final class TwoFactorTest extends EscalatedWebTestCase
         }
         $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
         self::assertResponseStatusCodeSame(429);
-        self::assertSame(0, $pool->used);
 
         $retryAfter = (int) $this->client->getResponse()->headers->get('Retry-After');
         self::assertGreaterThan(0, $retryAfter);
@@ -931,15 +918,17 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->bootWithPool();
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
+        $left = 5;
         if (self::CHALLENGE !== $route) {
+            --$left;
             $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
             self::assertResponseRedirects(self::DASHBOARD);
         }
         $this->beginBeforeTheController();
 
-        for ($i = 0; $i < 6; ++$i) {
+        for ($i = 0; $i <= $left; ++$i) {
             $this->client->request('POST', $route, ['recovery_code' => 'wrong']);
-            self::assertResponseStatusCodeSame($i < 5 ? 303 : 429);
+            self::assertResponseStatusCodeSame($i < $left ? 303 : 429);
             $this->rollBack();
         }
         self::assertGreaterThan(0, (int) $this->client->getResponse()->headers->get('Retry-After'));
@@ -949,15 +938,49 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->rollBack();
     }
 
-    /** Neither count would survive, so the code is not checked. */
-    #[DataProvider('codeRoutes')]
-    public function testACodeIsRefusedWhenTheHostMayRollBackAndThePoolStoresNothing(string $route): void
+    /** One limit, whether or not the host has a transaction open. */
+    #[DataProvider('mixes')]
+    public function testAttemptsWithAndWithoutARollbackShareTheLimit(int $kept, int $rolledBack, bool $keptFirst): void
     {
-        $this->bootWithPool(new class extends NullAdapter {
-            public function reset(): void
-            {
-            }
-        });
+        $this->bootWithPool();
+        $this->enrol($this->agent);
+        $this->client->loginUser($this->agent);
+        $open = false;
+        $this->beginBeforeTheController($open);
+
+        $attempts = [...array_fill(0, $kept, false), ...array_fill(0, $rolledBack, true)];
+        foreach ([...($keptFirst ? $attempts : array_reverse($attempts)), true, false] as $i => $open) {
+            $this->client->request('POST', self::CHALLENGE, ['recovery_code' => 'wrong']);
+            self::assertResponseStatusCodeSame($i < 5 ? 303 : 429, 'attempt '.($i + 1));
+            $this->rollBack();
+        }
+    }
+
+    public static function mixes(): iterable
+    {
+        yield 'kept, then rolled back' => [4, 1, true];
+        yield 'rolled back, then kept' => [1, 4, false];
+    }
+
+    public static function brokenPools(): iterable
+    {
+        yield 'stores nothing' => [false];
+        yield 'throws' => [true];
+    }
+
+    public static function codeRoutesWithBrokenPools(): iterable
+    {
+        foreach (self::brokenPools() as $pool => [$throws]) {
+            yield 'challenge, '.$pool => [self::CHALLENGE, $throws];
+            yield 'disable, '.$pool => [self::ENROL.'/disable', $throws];
+        }
+    }
+
+    /** Neither count would survive, so the code is not checked. */
+    #[DataProvider('codeRoutesWithBrokenPools')]
+    public function testACodeIsRefusedWhenTheHostMayRollBackAndThePoolStoresNothing(string $route, bool $throws): void
+    {
+        $this->bootWithPool($this->brokenPool($throws));
         $this->enrol($this->agent);
         $this->client->loginUser($this->agent);
         if (self::CHALLENGE !== $route) {
@@ -975,7 +998,8 @@ final class TwoFactorTest extends EscalatedWebTestCase
     }
 
     /** The rollback gives the code back, so the session must not keep the pass. */
-    public function testAPassIsNotKeptWhenTheRequestFails(): void
+    #[DataProvider('failures')]
+    public function testAPassIsNotKeptWhenTheRequestFails(bool $redirected): void
     {
         $this->bootWithPool();
         $this->enrol($this->agent);
@@ -990,8 +1014,14 @@ final class TwoFactorTest extends EscalatedWebTestCase
             }
         });
 
+        if ($redirected) {
+            static::getContainer()->get('event_dispatcher')->addListener('kernel.exception', static function (ExceptionEvent $event): void {
+                $event->setResponse(new RedirectResponse('/host/sorry'));
+            }, 4096);
+        }
+
         $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[0]]);
-        self::assertResponseStatusCodeSame(500);
+        self::assertResponseStatusCodeSame($redirected ? 302 : 500);
         self::assertFalse($fail);
         $this->rollBack();
         self::assertSame($before, $this->storedRecoveryCodes());
@@ -999,6 +1029,45 @@ final class TwoFactorTest extends EscalatedWebTestCase
         $this->client->request('GET', self::DASHBOARD);
         self::assertResponseRedirects(self::CHALLENGE);
         $this->rollBack();
+    }
+
+    public static function failures(): iterable
+    {
+        yield 'error' => [false];
+        yield 'redirect of a host listener' => [true];
+    }
+
+    /** Nor does a sub-request that fails take the new pass away. */
+    public function testAPassOfAnEarlierRequestIsKeptWhenARequestFails(): void
+    {
+        $this->bootEnrolledAndPassed();
+        $userId = (int) $this->agent->getId();
+        $mode = 'main';
+        static::getContainer()->get('event_dispatcher')->addListener('kernel.response', static function (ResponseEvent $event) use (&$mode): void {
+            if (!$event->isMainRequest() || '' === $mode) {
+                return;
+            }
+            $was = $mode;
+            $mode = '';
+            if ('main' === $was) {
+                throw new \RuntimeException('The host failed.');
+            }
+            $sub = $event->getRequest()->duplicate(attributes: ['_controller' => static fn () => throw new \RuntimeException('The fragment failed.')] + $event->getRequest()->attributes->all());
+            self::assertSame(500, $event->getKernel()->handle($sub, HttpKernelInterface::SUB_REQUEST)->getStatusCode());
+        });
+
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[1]]);
+        self::assertResponseStatusCodeSame(500);
+        self::assertTrue(TwoFactorSession::passed($this->client->getRequest()->getSession(), $userId), 'passed before');
+
+        $this->client->loginUser($this->agent);
+        $this->client->getCookieJar()->clear();
+        $this->client->loginUser($this->agent);
+        $mode = 'sub';
+        $this->client->request('POST', self::CHALLENGE, ['recovery_code' => $this->codes[2]]);
+        self::assertResponseRedirects(self::DASHBOARD);
+        self::assertSame('', $mode);
+        self::assertTrue(TwoFactorSession::passed($this->client->getRequest()->getSession(), $userId), 'passed now');
     }
 
     /** The enrolment is removed and a new setup started after the attempt was counted. */
@@ -1261,12 +1330,33 @@ final class TwoFactorTest extends EscalatedWebTestCase
         }
     }
 
+    private function brokenPool(bool $throws): NullAdapter
+    {
+        return new class($throws) extends NullAdapter {
+            public function __construct(private readonly bool $throws)
+            {
+                parent::__construct();
+            }
+
+            public function getItem(mixed $key): CacheItem
+            {
+                return $this->throws ? throw new \RuntimeException('The pool is not there.') : parent::getItem($key);
+            }
+
+            public function reset(): void
+            {
+            }
+        };
+    }
+
     /** A host that runs its controllers in a transaction; {@see rollBack()} ends it. */
-    private function beginBeforeTheController(): void
+    private function beginBeforeTheController(bool &$open = true): void
     {
         $connection = static::entityManager()->getConnection();
-        static::getContainer()->get('event_dispatcher')->addListener('kernel.controller_arguments', static function () use ($connection): void {
-            $connection->beginTransaction();
+        static::getContainer()->get('event_dispatcher')->addListener('kernel.controller_arguments', static function () use ($connection, &$open): void {
+            if ($open) {
+                $connection->beginTransaction();
+            }
         });
     }
 

@@ -236,9 +236,23 @@ class TwoFactorService
      * conditional write, so simultaneous requests cannot share an attempt. Not
      * part of the removal's transaction, so one that fails keeps the count.
      *
-     * @throws ServiceUnavailableHttpException when the attempt cannot be counted
+     * Counted in the row and in the cache pool, which keeps the count when the
+     * host rolls its transaction back; either one refuses. The transaction
+     * holds the row until both are written, so the pool misses no attempt.
+     *
+     * @throws ServiceUnavailableHttpException when the host has a transaction
+     *                                         open and the pool stores nothing
      */
     public function countAttempt(TwoFactor $confirmed): ?int
+    {
+        $connection = $this->em->getConnection();
+
+        return $connection->isTransactionActive()
+            ? $this->count($confirmed, true)
+            : $connection->transactional(fn (): ?int => $this->count($confirmed, false));
+    }
+
+    private function count(TwoFactor $confirmed, bool $mayRollBack): ?int
     {
         $id = $confirmed->getId();
         $now = time();
@@ -263,7 +277,7 @@ class TwoFactorService
             ->getQuery()
             ->execute();
         if (1 === $counted) {
-            return $this->em->getConnection()->isTransactionActive() ? $this->countInCache((int) $id, $now) : null;
+            return $this->countInCache($confirmed, $mayRollBack, $now);
         }
 
         $resetAt = $this->em->createQueryBuilder()
@@ -277,19 +291,33 @@ class TwoFactorService
         return max(1, (int) ($resetAt[0] ?? 0) - $now);
     }
 
-    /**
-     * The host may roll its transaction back, and the count with it: count in
-     * the cache pool as well. The write before this holds the row until that
-     * transaction ends, so simultaneous requests come here one at a time.
-     */
-    private function countInCache(int $id, int $now): ?int
+    /** A pool that does not store the attempt is only accepted while the row keeps the count. */
+    private function countInCache(TwoFactor $confirmed, bool $mayRollBack, int $now): ?int
     {
-        $limiter = $this->limiter?->create('enrolment-'.$id);
-        $limit = $limiter?->consume();
-        // A cache pool does not report a failed write, but then has the attempt left.
-        if (null === $limit || ($limit->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens())) {
-            throw new ServiceUnavailableHttpException(self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted: the pool escalated.guest_rate_limit.cache_pool did not store it.');
+        // For a pool in this database: a failed statement must not end the transaction.
+        $connection = $this->em->getConnection();
+        $connection->createSavepoint('escalated_two_factor');
+        $limit = $error = null;
+        try {
+            // The secret, as another database behind the same pool can have the same ID.
+            $limiter = $this->limiter?->create('enrolment-'.hash('sha256', (string) $confirmed->getSealedSecret()));
+            $limit = $limiter?->consume();
+            // A cache pool does not report a failed write, but then has the attempt left.
+            if (true === $limit?->isAccepted() && $limiter->consume(0)->getRemainingTokens() > $limit->getRemainingTokens()) {
+                $limit = null;
+            }
+        } catch (\Throwable $error) {
+            $limit = null;
         }
+        if (null === $limit) {
+            $connection->rollbackSavepoint('escalated_two_factor');
+            if ($mayRollBack) {
+                throw new ServiceUnavailableHttpException(self::ATTEMPT_WINDOW, 'The two-factor attempt could not be counted: the pool escalated.guest_rate_limit.cache_pool did not store it.', $error);
+            }
+
+            return null;
+        }
+        $connection->releaseSavepoint('escalated_two_factor');
 
         return $limit->isAccepted() ? null : min(self::ATTEMPT_WINDOW, max(1, $limit->getRetryAfter()->getTimestamp() - $now));
     }

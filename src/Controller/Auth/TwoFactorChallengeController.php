@@ -86,10 +86,8 @@ class TwoFactorChallengeController extends AbstractController
             return $this->invalid($request, $errors);
         }
 
-        $session = $request->getSession();
-        $session->migrate(true);
-        TwoFactorSession::markPassed($session, $userKey);
-        $request->attributes->set(TwoFactorSubscriber::PASSED_NOW, true);
+        $request->getSession()->migrate(true);
+        self::passTwoFactor($request, $userKey);
 
         return $this->toIntended($request);
     }

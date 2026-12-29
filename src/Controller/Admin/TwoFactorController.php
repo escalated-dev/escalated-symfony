@@ -12,7 +12,6 @@ use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\EnsureAdminVoter;
 use Escalated\Symfony\Security\EnsureAgentVoter;
 use Escalated\Symfony\Security\RequiresFeature;
-use Escalated\Symfony\Security\TwoFactorSession;
 use Escalated\Symfony\Security\UserKeyResolver;
 use Escalated\Symfony\Service\TwoFactorService;
 use Psr\Log\LoggerInterface;
@@ -112,8 +111,7 @@ class TwoFactorController extends AbstractController
         }
 
         // The code just entered proves the second factor for this session.
-        TwoFactorSession::markPassed($request->getSession(), $userKey);
-        $request->attributes->set(TwoFactorSubscriber::PASSED_NOW, true);
+        self::passTwoFactor($request, $userKey);
 
         $this->addFlash('success', 'Two-factor authentication enabled.');
         $this->addFlash('two_factor_confirmed', ['recovery_codes' => $this->twoFactor->recoveryCodesOf($pending)]);

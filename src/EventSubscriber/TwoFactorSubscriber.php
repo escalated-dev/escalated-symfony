@@ -18,6 +18,8 @@ use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
+use Symfony\Component\HttpKernel\Event\ExceptionEvent;
+use Symfony\Component\HttpKernel\Event\KernelEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
@@ -50,7 +52,7 @@ final class TwoFactorSubscriber implements EventSubscriberInterface
     /** After the feature gate (64), before the route permissions (32). */
     public const PRIORITY = 48;
 
-    /** Set on the request that marks its session as passed. */
+    /** Set on the request that newly marks its session as passed. */
     public const PASSED_NOW = '_escalated_two_factor_passed';
 
     public function __construct(
@@ -66,6 +68,8 @@ final class TwoFactorSubscriber implements EventSubscriberInterface
     {
         return [
             KernelEvents::CONTROLLER => ['onController', self::PRIORITY],
+            // Before a host listener can turn the exception into a redirect.
+            KernelEvents::EXCEPTION => ['onException', \PHP_INT_MAX],
             // Before the session is saved (-1000).
             KernelEvents::RESPONSE => ['onResponse', -900],
             LoginSuccessEvent::class => 'onLoginOrLogout',
@@ -95,10 +99,23 @@ final class TwoFactorSubscriber implements EventSubscriberInterface
         }
     }
 
+    public function onException(ExceptionEvent $event): void
+    {
+        self::withdrawPass($event);
+    }
+
     public function onResponse(ResponseEvent $event): void
     {
+        if ($event->getResponse()->getStatusCode() >= 400) {
+            self::withdrawPass($event);
+        }
+    }
+
+    /** Only the pass this request gave, never one of an earlier request. */
+    private static function withdrawPass(KernelEvent $event): void
+    {
         $request = $event->getRequest();
-        if ($event->isMainRequest() && $request->attributes->get(self::PASSED_NOW) && $event->getResponse()->getStatusCode() >= 400) {
+        if ($event->isMainRequest() && $request->attributes->get(self::PASSED_NOW)) {
             TwoFactorSession::forget($request->getSession());
         }
     }

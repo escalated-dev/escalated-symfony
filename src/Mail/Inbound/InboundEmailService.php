@@ -10,6 +10,7 @@ use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Entity\InboundReceipt;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Mail\AgentReplyRejectionNotifier;
+use Escalated\Symfony\Mail\HtmlSanitizer;
 use Escalated\Symfony\Mail\InboundEmailSettings;
 use Escalated\Symfony\Mail\MessageIdUtil;
 use Escalated\Symfony\Mail\QuotedReply;
@@ -301,7 +302,7 @@ class InboundEmailService
             return QuotedReply::stripText($message->bodyText);
         }
 
-        return QuotedReply::stripHtml($message->bodyHtml ?? '');
+        return HtmlSanitizer::sanitize(QuotedReply::stripHtml($message->bodyHtml ?? ''));
     }
 
     /**
@@ -427,7 +428,7 @@ class InboundEmailService
         }
 
         if (null !== $message->bodyHtml && '' !== $message->bodyHtml) {
-            return self::extractNoteCommandFromHtml(QuotedReply::stripHtml($message->bodyHtml, keepWholeIfEmpty: false));
+            return self::extractNoteCommandFromHtml(HtmlSanitizer::sanitize(QuotedReply::stripHtml($message->bodyHtml, keepWholeIfEmpty: false)));
         }
 
         return ['', false];

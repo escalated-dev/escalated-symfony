@@ -51,8 +51,14 @@ class DispatchNewslettersCommand extends Command
 
         foreach ($due as $newsletter) {
             if ($newsletter instanceof Newsletter) {
-                $io->writeln(sprintf('Planning newsletter #%d', $newsletter->getId()));
-                $this->planner->plan($newsletter);
+                // Planned only by the run that claims it, and only while it is
+                // still scheduled and due. Undone together when planning fails.
+                $this->em->getConnection()->transactional(function () use ($io, $newsletter): void {
+                    if ($this->claim($newsletter)) {
+                        $io->writeln(sprintf('Planning newsletter #%d', $newsletter->getId()));
+                        $this->planner->plan($newsletter);
+                    }
+                });
             }
         }
 
@@ -61,5 +67,28 @@ class DispatchNewslettersCommand extends Command
         $io->success('Done.');
 
         return Command::SUCCESS;
+    }
+
+    private function claim(Newsletter $newsletter): bool
+    {
+        $claimed = $this->em->createQueryBuilder()
+            ->update(Newsletter::class, 'n')
+            ->set('n.status', ':sending')
+            ->where('n.id = :id')
+            ->andWhere('n.status = :scheduled')
+            ->andWhere('n.scheduledAt <= :now')
+            ->setParameter('sending', 'sending')
+            ->setParameter('id', $newsletter->getId())
+            ->setParameter('scheduled', 'scheduled')
+            ->setParameter('now', new \DateTimeImmutable())
+            ->getQuery()
+            ->execute();
+        if (1 !== $claimed) {
+            return false;
+        }
+        // It may have been edited since it was loaded.
+        $this->em->refresh($newsletter);
+
+        return true;
     }
 }

@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+### Security
+
+- API tokens can only be given to staff. With roles and permissions on, a token is refused when its owner has permissions the admin creating it does not have. The same check applies when abilities are added to an existing token.
+- Only draft and scheduled newsletters can be changed. Changing a scheduled one needs the permission to send.
+- SAML sign-in finishes in the browser that started it. The identity provider's answer is handed to the new page `{route_prefix}/sso/complete`, which signs the user in. The signed assertion must name the sign-in request it answers, unless the whole response is signed.
+- `escalated:purge-expired` also deletes the attachment files of what it removes. A file another attachment still uses stays.
+- HTML from inbound email is reduced to ordinary formatting before it is stored: known elements, attributes, styles and link types only.
+- Newsletter click links are signed and lead only to the address that was mailed. Links in newsletters already sent keep working while the newsletter contains that address and its template has not changed since. Previews and "view in browser" link directly.
+- Tickets and chats can only be assigned to staff, also with ticket visibility set to `all`.
+- With roles and permissions on, a macro is refused, and changes nothing, when the user lacks the permission for one of its actions. A macro that assigns the ticket to someone who cannot have it is refused too.
+- A personal macro can be applied only by the agent it belongs to.
+- Customers and guests can only open tickets in active departments.
+- The sender of a Mailgun or SES message is the one address in its From header. A From header with several addresses, or one that differs from what SES received, names no sender. Mailgun's envelope sender is used only when there is no From header.
+- Text in CSV report exports that a spreadsheet would read as a formula starts with an apostrophe.
+
+### Fixed
+
+- A scheduled newsletter is started only while it is still scheduled and due, and by one run of the dispatch command when two overlap.
+- A waiting chat accepted by two agents at the same moment goes to one of them. The other gets HTTP 409.
+- A ticket link can be removed only through one of the tickets it connects.
+
+### Upgrading
+
+- If you use SAML and your firewall or access rules list the SSO paths one by one, make `GET {route_prefix}/sso/complete` public as well, under the same firewall as the other SSO routes.
+- If your identity provider leaves `InResponseTo` out of the assertion, have it sign the whole response.
+- A custom attachment storage must implement `RemovableAttachmentStorageInterface` for the purge to delete its files. Otherwise the files stay and the command says how many.
+- API tokens that already belong to someone who is not staff are not removed. Review them under Admin > API tokens.
+- Automations, workflows and escalation rules still assign to the user they name, so check that it is a member of staff.
+
 ## [0.3.17] - 2026-12-29
 
 ### Security

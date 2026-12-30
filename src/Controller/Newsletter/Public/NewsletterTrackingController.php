@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Controller\Newsletter\Public;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Escalated\Symfony\Entity\Contact;
+use Escalated\Symfony\Entity\Newsletter\Newsletter;
+use Escalated\Symfony\Entity\Newsletter\NewsletterDelivery;
+use Escalated\Symfony\Entity\Newsletter\NewsletterTemplate;
+use Escalated\Symfony\Service\Newsletter\NewsletterRenderer;
 use Escalated\Symfony\Service\Newsletter\NewsletterTracker;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -19,6 +25,8 @@ class NewsletterTrackingController extends AbstractController
     public function __construct(
         private readonly NewsletterTracker $tracker,
         private readonly bool $enabled = false,
+        private readonly ?NewsletterRenderer $renderer = null,
+        private readonly ?EntityManagerInterface $em = null,
     ) {
     }
 
@@ -39,7 +47,9 @@ class NewsletterTrackingController extends AbstractController
     {
         $this->abortUnlessEnabled();
 
-        $encoded = (string) $request->query->get('u', '');
+        $query = $request->query->all();
+        $encoded = \is_string($query['u'] ?? null) ? $query['u'] : '';
+        $signature = \is_string($query['s'] ?? null) ? $query['s'] : '';
         $decoded = base64_decode(strtr($encoded, '-_', '+/'), true);
         if (false === $decoded || !\is_string($decoded)) {
             return new Response('Bad request', Response::HTTP_BAD_REQUEST);
@@ -49,9 +59,49 @@ class NewsletterTrackingController extends AbstractController
             return new Response('Bad request', Response::HTTP_BAD_REQUEST);
         }
 
+        if (!$this->isNewsletterLink($token, $decoded, $signature)) {
+            return new Response('Bad request', Response::HTTP_BAD_REQUEST);
+        }
+
         $this->tracker->recordClick($token, $decoded);
 
         return new RedirectResponse($decoded, Response::HTTP_FOUND);
+    }
+
+    /**
+     * Whether the link may be followed: it is signed, or (mail sent before
+     * links were signed) the newsletter that went out with this token
+     * contains it and its template has not changed since.
+     */
+    private function isNewsletterLink(string $token, string $target, string $signature): bool
+    {
+        if (null === $this->renderer) {
+            return false;
+        }
+        if ($this->renderer->isSignedLink($token, $target, $signature)) {
+            return true;
+        }
+
+        $delivery = $this->em?->getRepository(NewsletterDelivery::class)->findOneBy(['trackingToken' => $token]);
+        if (null === $delivery) {
+            return false;
+        }
+        $newsletter = $this->em->find(Newsletter::class, $delivery->getNewsletterId());
+        $contact = $this->em->find(Contact::class, $delivery->getContactId());
+        if (null === $newsletter || null === $contact) {
+            return false;
+        }
+
+        $template = $newsletter->getTemplateId() ? $this->em->find(NewsletterTemplate::class, $newsletter->getTemplateId()) : null;
+        $templateData = null;
+        if (null !== $template) {
+            if (!$newsletter->getBodyMarkdown() && $template->getUpdatedAt() > ($delivery->getSentAt() ?? $delivery->getCreatedAt())) {
+                return false;
+            }
+            $templateData = ['body_markdown' => $template->getBodyMarkdown(), 'theme' => $template->getTheme()];
+        }
+
+        return $this->renderer->linksTo($target, $delivery, $newsletter, $contact, $templateData);
     }
 
     private function abortUnlessEnabled(): void

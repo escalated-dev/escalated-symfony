@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
 use Escalated\Symfony\Entity\AgentProfile;
+use Escalated\Symfony\Entity\ApiToken;
+use Escalated\Symfony\Entity\Macro;
+use Escalated\Symfony\Entity\Newsletter\Newsletter;
+use Escalated\Symfony\Entity\Newsletter\NewsletterList;
 use Escalated\Symfony\Entity\Permission;
 use Escalated\Symfony\Entity\Role;
 use Escalated\Symfony\Entity\RoleUser;
 use Escalated\Symfony\Entity\Ticket;
+use Escalated\Symfony\Entity\TicketLink;
 use Escalated\Symfony\Security\PermissionSeeder;
 use Escalated\Symfony\Security\RoutePermissions;
 use Escalated\Symfony\Service\ApiTokenService;
@@ -491,6 +496,157 @@ final class RolesPermissionsTest extends EscalatedWebTestCase
         self::assertSame(['light_agent'], $this->roleSlugsOf($this->agent));
     }
 
+    public function testATokenIsNotGivenToSomeoneWithPermissionsItsCreatorLacks(): void
+    {
+        $this->boot(true);
+        $this->give($this->admin, $this->customRole('Token keeper', ['api_token.view', 'api_token.manage', 'ticket.view']));
+        $senior = new TestUser('senior@example.com', ['ROLE_ESCALATED_ADMIN']);
+        $em = static::entityManager();
+        $em->persist($senior);
+        $em->flush();
+        $this->give($senior, $this->customRole('Senior', ['ticket.view', 'ticket.delete']));
+        $this->give($this->agent, $this->customRole('Peer', ['ticket.view']));
+        $this->client->loginUser($this->admin);
+        $tokens = $em->getRepository(ApiToken::class);
+
+        $this->send('POST', '/support/admin/api-tokens', ['name' => 'Senior', 'user_id' => $senior->getId(), 'abilities' => ['agent']]);
+        self::assertResponseRedirects();
+        self::assertCount(0, $tokens->findAll());
+
+        foreach ([$this->agent, $this->admin] as $owner) {
+            $this->send('POST', '/support/admin/api-tokens', ['name' => 'Fine', 'user_id' => $owner->getId(), 'abilities' => ['agent']]);
+        }
+        self::assertCount(2, $tokens->findAll());
+
+        // Adding abilities to an existing token is checked too; a rename or
+        // fewer abilities is not.
+        $this->token($senior, ['agent']);
+        $update = function (array $body) use ($em, $senior): array {
+            $stored = static fn (): ?ApiToken => $em->getRepository(ApiToken::class)->findOneBy(['userId' => (string) $senior->getId()]);
+            $this->send('PATCH', '/support/admin/api-tokens/'.$stored()?->getId(), $body);
+            $em->clear();
+
+            return [$stored()?->getName(), $stored()?->getAbilities()];
+        };
+        self::assertSame(['test', ['agent']], $update(['name' => 'Taken', 'abilities' => ['*']]));
+        self::assertSame(['Renamed', ['agent']], $update(['name' => 'Renamed', 'abilities' => ['agent']]));
+    }
+
+    public function testANewsletterIsChangedOnlyBeforeItIsSentAndAScheduledOneNeedsTheSendPermission(): void
+    {
+        $this->boot(true, newsletters: true);
+        $this->give($this->admin, $this->customRole('Writer', ['newsletters.manage']));
+        $this->client->loginUser($this->admin);
+        $em = static::entityManager();
+        // The columns are mutable dates, which DBAL 4 takes at their word.
+        $save = static function (Newsletter|NewsletterList $entity) use ($em): int {
+            foreach (['createdAt', 'updatedAt'] as $property) {
+                (new \ReflectionProperty($entity, $property))->setValue($entity, new \DateTime());
+            }
+            $em->persist($entity);
+            $em->flush();
+
+            return (int) $entity->getId();
+        };
+        $list = $save((new NewsletterList())->setName('All')->setKind('static'));
+        $id = $save((new Newsletter())->setSubject('Approved')->setFromEmail('news@example.com')->setTargetListId($list));
+        $table = $em->getClassMetadata(Newsletter::class)->getTableName();
+
+        $update = function (string $status) use ($em, $id, $list, $table): int {
+            $em->getConnection()->update($table, ['status' => $status], ['id' => $id]);
+            $em->clear();
+            $this->send('PUT', '/support/admin/newsletters/'.$id, [
+                'subject' => 'Changed', 'from_email' => 'news@example.com', 'target_list_id' => $list, 'status' => 'draft',
+            ]);
+
+            return $this->client->getResponse()->getStatusCode();
+        };
+
+        foreach (['sending' => 422, 'paused' => 422, 'sent' => 422, 'failed' => 422, 'scheduled' => 403] as $status => $code) {
+            self::assertSame($code, $update($status), $status);
+            self::assertSame(
+                ['subject' => 'Approved', 'status' => $status],
+                $em->getConnection()->fetchAssociative("SELECT subject, status FROM {$table} WHERE id = ?", [$id]),
+            );
+        }
+
+        $this->give($this->admin, $this->customRole('Sender', ['newsletters.send']));
+        self::assertNotContains($update('scheduled'), [403, 422]);
+    }
+
+    public function testAMacroNeedsThePermissionsOfItsActions(): void
+    {
+        $this->boot(true);
+        $this->give($this->agent, $this->customRole('Editors', ['ticket.view', 'ticket.edit', 'macro.view']));
+        $ticket = $this->ticket();
+        $em = static::entityManager();
+        $macro = fn (string $type, mixed $value): int => $this->macro([['type' => 'set_priority', 'value' => 'urgent'], ['type' => $type, 'value' => $value]]);
+        $refused = [$macro('assign', $this->agent->getId()), $macro('set_status', 'closed'), $macro('add_reply', 'Hello'), $macro('add_note', 'Hello')];
+        $allowed = $macro('set_status', 'in_progress');
+        $this->client->loginUser($this->agent);
+
+        foreach ($refused as $id) {
+            $this->send('POST', $this->agentTicket($ticket, 'macro'), ['macro_id' => $id]);
+            self::assertResponseStatusCodeSame(403);
+            $this->send('POST', sprintf('/support/agent/tickets/%d/macros/%d/apply', $ticket->getId(), $id));
+            self::assertResponseStatusCodeSame(403);
+        }
+        $em->clear();
+        self::assertSame('medium', $em->find(Ticket::class, $ticket->getId())?->getPriority());
+
+        $this->send('POST', $this->agentTicket($ticket, 'macro'), ['macro_id' => $allowed]);
+        self::assertResponseRedirects();
+        $em->clear();
+        self::assertSame('in_progress', $em->find(Ticket::class, $ticket->getId())?->getStatus());
+    }
+
+    public function testATicketGoesOnlyToStaff(): void
+    {
+        $this->boot(false);
+        $ticket = $this->ticket();
+        $em = static::entityManager();
+        $toCustomer = $this->macro([['type' => 'assign', 'value' => $this->customer->getId()]]);
+        $this->client->loginUser($this->agent);
+        $assignee = static function () use ($em, $ticket): int|string|null {
+            $em->clear();
+
+            return $em->find(Ticket::class, $ticket->getId())?->getAssignedTo();
+        };
+
+        foreach ([$this->customer->getId(), 999] as $id) {
+            $this->send('POST', $this->agentTicket($ticket, 'assign'), ['agent_id' => $id]);
+            self::assertNull($assignee());
+        }
+        $this->send('POST', $this->agentTicket($ticket, 'macro'), ['macro_id' => $toCustomer]);
+        self::assertNull($assignee());
+        $this->send('POST', sprintf('/support/agent/tickets/%d/macros/%d/apply', $ticket->getId(), $toCustomer));
+        self::assertResponseStatusCodeSame(422);
+        self::assertNull($assignee());
+
+        $this->send('POST', $this->agentTicket($ticket, 'assign'), ['agent_id' => $this->agent->getId()]);
+        self::assertSame($this->agent->getId(), $assignee());
+    }
+
+    public function testATicketLinkIsRemovedOnlyThroughItsOwnTickets(): void
+    {
+        $this->boot(false);
+        [$one, $two, $other] = [$this->ticket(), $this->ticket(), $this->ticket()];
+        $em = static::entityManager();
+        $link = (new TicketLink())->setParentTicket($one)->setChildTicket($two)->setLinkType(TicketLink::TYPE_RELATED);
+        $em->persist($link);
+        $em->flush();
+        $id = $link->getId();
+        $this->client->loginUser($this->admin);
+
+        $this->send('DELETE', '/support/admin/tickets/'.$other->getReference().'/links/'.$id);
+        self::assertResponseStatusCodeSame(404);
+        self::assertSame(1, $em->getRepository(TicketLink::class)->count([]));
+
+        $this->send('DELETE', '/support/admin/tickets/'.$two->getReference().'/links/'.$id);
+        self::assertResponseRedirects();
+        self::assertSame(0, $em->getRepository(TicketLink::class)->count([]));
+    }
+
     // ---- Helpers -------------------------------------------------------------
 
     private function boot(bool $rolesOn, bool $newsletters = false): void
@@ -521,6 +677,16 @@ final class RolesPermissionsTest extends EscalatedWebTestCase
         $seeder = static::getContainer()->get(PermissionSeeder::class);
         \assert($seeder instanceof PermissionSeeder);
         $seeder->seed();
+    }
+
+    /** @param list<array{type: string, value: mixed}> $actions */
+    private function macro(array $actions): int
+    {
+        $macro = (new Macro())->setName('Macro')->setIsShared(true)->setActions($actions);
+        static::entityManager()->persist($macro);
+        static::entityManager()->flush();
+
+        return (int) $macro->getId();
     }
 
     private function give(TestUser $user, Role|string $role): void

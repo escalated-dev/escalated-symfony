@@ -269,6 +269,24 @@ final class RoutePermissions
     }
 
     /**
+     * The slugs one macro action needs: those of the same change made by hand.
+     *
+     * @param array<string, mixed> $action
+     *
+     * @return list<string>
+     */
+    public static function requiredForMacroAction(array $action): array
+    {
+        return match ($action['type'] ?? '') {
+            'assign' => ['ticket.assign'],
+            'note', 'add_note' => ['reply.create_internal'],
+            'reply', 'add_reply', 'insert_canned_reply' => ['reply.create'],
+            'status', 'change_status', 'set_status' => ['ticket.edit', ...self::closing($action['value'] ?? null)],
+            default => ['ticket.edit'],
+        };
+    }
+
+    /**
      * @return list<string>|null
      */
     private static function lookup(string $routeName): ?array

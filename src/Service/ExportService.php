@@ -90,6 +90,19 @@ class ExportService
         return $result;
     }
 
+    /**
+     * A CSV cell. Text a spreadsheet would read as a formula (`=`, `+`, `-`,
+     * `@`, tab, carriage return) is prefixed with `'`; nested values are JSON.
+     */
+    private static function csvCell(mixed $value): mixed
+    {
+        if (\is_array($value)) {
+            return json_encode($value, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE);
+        }
+
+        return \is_string($value) && 1 === preg_match('/^[=+\-@\t\r]/', $value) ? "'".$value : $value;
+    }
+
     private function generateCsv(array $rows): string
     {
         if (empty($rows)) {
@@ -97,9 +110,9 @@ class ExportService
         }
         $headers = array_keys($rows[0]);
         $output = fopen('php://temp', 'r+');
-        fputcsv($output, $headers);
+        fputcsv($output, array_map(self::csvCell(...), $headers));
         foreach ($rows as $row) {
-            fputcsv($output, array_map(fn ($h) => $row[$h] ?? '', $headers));
+            fputcsv($output, array_map(static fn ($h) => self::csvCell($row[$h] ?? ''), $headers));
         }
         rewind($output);
         $content = stream_get_contents($output);

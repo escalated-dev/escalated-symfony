@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Controller\Admin;
 
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
+use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\ApiToken;
 use Escalated\Symfony\Rendering\UiRendererInterface;
 use Escalated\Symfony\Rendering\UserDirectory;
+use Escalated\Symfony\Security\AccessFeatures;
+use Escalated\Symfony\Security\EnsureAdminVoter;
+use Escalated\Symfony\Security\TicketAccess;
 use Escalated\Symfony\Security\UserKeyResolver;
+use Escalated\Symfony\Security\UserPermissions;
 use Escalated\Symfony\Service\ApiTokenService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
@@ -31,6 +37,9 @@ class ApiTokenController extends AbstractController
         private readonly ApiTokenService $service,
         private readonly ?UserDirectory $users = null,
         private readonly ?UserKeyResolver $userKeys = null,
+        private readonly AccessFeatures $features = new AccessFeatures(),
+        private readonly ?UserPermissions $permissions = null,
+        private readonly ?TicketAccess $access = null,
     ) {
     }
 
@@ -66,8 +75,15 @@ class ApiTokenController extends AbstractController
         }
 
         $userId = $payload['user_id'] ?? $this->currentUserId();
-        if (null === $userId || '' === (string) $userId) {
+        if (!\is_scalar($userId) || '' === (string) $userId) {
             $this->addFlash('error', 'A user is required.');
+
+            return $this->redirectToRoute('escalated.admin.api_tokens.index');
+        }
+
+        $refusal = $this->refusalToActAs((string) $userId);
+        if (null !== $refusal) {
+            $this->addFlash('error', $refusal);
 
             return $this->redirectToRoute('escalated.admin.api_tokens.index');
         }
@@ -92,23 +108,42 @@ class ApiTokenController extends AbstractController
     {
         $this->denyAccessUnlessGranted('ESCALATED_ADMIN');
 
-        $token = $this->em->getRepository(ApiToken::class)->find($id);
-        if (null === $token) {
-            throw $this->createNotFoundException('API token not found.');
-        }
-
         $payload = $this->payload($request);
 
-        if (isset($payload['name']) && '' !== trim((string) $payload['name'])) {
-            $token->setName(trim((string) $payload['name']));
-        }
-        if (array_key_exists('abilities', $payload)) {
-            $token->setAbilities($this->abilities($payload));
-        }
+        // Locked, so the abilities compared are the ones replaced.
+        $refusal = $this->em->getConnection()->transactional(function () use ($id, $payload): ?string {
+            $token = $this->em->find(ApiToken::class, $id, LockMode::PESSIMISTIC_WRITE);
+            if (null === $token) {
+                throw $this->createNotFoundException('API token not found.');
+            }
 
-        $this->em->flush();
+            if (array_key_exists('abilities', $payload)) {
+                // Adding abilities is as good as a new token; a rename or
+                // fewer abilities needs no check.
+                $abilities = $this->abilities($payload);
+                $current = $token->getAbilities() ?? [];
+                if (!\in_array('*', $current, true) && [] !== array_diff($abilities, $current)) {
+                    $refusal = $this->refusalToActAs($token->getUserId());
+                    if (null !== $refusal) {
+                        return $refusal;
+                    }
+                }
+                $token->setAbilities($abilities);
+            }
+            if (isset($payload['name']) && '' !== trim((string) $payload['name'])) {
+                $token->setName(trim((string) $payload['name']));
+            }
 
-        $this->addFlash('success', 'Token updated.');
+            $this->em->flush();
+
+            return null;
+        });
+
+        if (null !== $refusal) {
+            $this->addFlash('error', $refusal);
+        } else {
+            $this->addFlash('success', 'Token updated.');
+        }
 
         return $this->redirectToRoute('escalated.admin.api_tokens.index');
     }
@@ -129,6 +164,38 @@ class ApiTokenController extends AbstractController
         $this->addFlash('success', 'Token revoked.');
 
         return $this->redirectToRoute('escalated.admin.api_tokens.index');
+    }
+
+    /**
+     * A token acts as its owner, so the owner must be staff and, while roles
+     * & permissions is on, hold no permission the signed-in admin lacks.
+     *
+     * @return string|null why the token is refused
+     */
+    private function refusalToActAs(string $ownerId): ?string
+    {
+        $owner = UserKeyResolver::normalize($ownerId);
+        $self = $this->currentUserId();
+        if (null === $owner || null === $self || !$this->isStaff($owner, $self)) {
+            return 'API tokens can only be given to staff.';
+        }
+
+        if (!$this->features->rolesPermissions()) {
+            return null;
+        }
+
+        $held = fn (int|string $key): array => $this->permissions?->ofUserKey($key) ?? [];
+        $missing = array_diff(['api_token.manage', ...$held($owner)], $held(UserKeyResolver::normalize($self) ?? $self));
+
+        return null === $this->permissions || [] !== $missing ? 'This user has permissions you do not have.' : null;
+    }
+
+    private function isStaff(int|string $owner, string $self): bool
+    {
+        $user = (string) $owner === $self ? $this->getUser() : $this->access?->findUser($owner);
+
+        return EnsureAdminVoter::hasAdminRole($user)
+            || null !== $this->em->getRepository(AgentProfile::class)->findOneBy(['userId' => $owner]);
     }
 
     /** @return array<string, mixed> */

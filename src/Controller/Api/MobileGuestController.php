@@ -136,7 +136,7 @@ final class MobileGuestController
             $department = \is_int($departmentId) || (\is_string($departmentId) && ctype_digit($departmentId))
                 ? $this->em->find(Department::class, (int) $departmentId)
                 : null;
-            if (!$department instanceof Department) {
+            if (!$department instanceof Department || !$department->isActive()) {
                 $errors['department_id'] = 'The selected department is invalid.';
             }
         }

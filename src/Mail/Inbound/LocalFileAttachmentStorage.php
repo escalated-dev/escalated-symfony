@@ -49,4 +49,20 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
 
         return $fullPath;
     }
+
+    /**
+     * Whether an attachment's path is a full path put() returned, which ends
+     * in the stored name with its timestamp prefix. The root is not in the
+     * database, and no other path is known to be ours to delete.
+     */
+    public static function wrote(string $path, string $storedName): bool
+    {
+        $directory = substr($path, 0, -\strlen($storedName));
+
+        return 1 === preg_match('/\A\d{14}-\d{6}-[^\/\\\\]+\z/', $storedName)
+            && str_ends_with($path, $storedName)
+            && 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path)
+            && 1 === preg_match('/[\/\\\\]\z/', $directory)
+            && 1 !== preg_match('/(?:\A|[\/\\\\])\.\.(?:[\/\\\\]|\z)/', $directory);
+    }
 }

@@ -368,6 +368,15 @@ final class TicketPagesTest extends EscalatedWebTestCase
         $errors = $this->client->getRequest()->getSession()->getFlashBag()->peek('errors');
         self::assertSame(['subject', 'description'], array_keys(end($errors) ?: []));
 
+        // A department the page does not offer.
+        $closed = (new Department())->setName('Closed')->setSlug('closed')->setIsActive(false);
+        static::entityManager()->persist($closed);
+        static::entityManager()->flush();
+        $this->post('/support/customer/tickets', ['subject' => 'Closed', 'description' => 'Help', 'priority' => 'high', 'department_id' => $closed->getId()]);
+        $errors = $this->client->getRequest()->getSession()->getFlashBag()->peek('errors');
+        self::assertSame(['department_id'], array_keys(end($errors) ?: []));
+        self::assertNull(static::entityManager()->getRepository(Ticket::class)->findOneBy(['subject' => 'Closed']));
+
         $this->post('/support/customer/tickets/'.$ticket->getReference().'/reply', ['body' => 'More detail']);
         $ticket = $this->tickets()->find($ticket->getReference());
         $this->tickets()->changeStatus($ticket, Ticket::STATUS_RESOLVED);

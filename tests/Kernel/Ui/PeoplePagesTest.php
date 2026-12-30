@@ -56,6 +56,26 @@ final class PeoplePagesTest extends EscalatedWebTestCase
         self::assertArrayNotHasKey('token', $row);
     }
 
+    public function testApiTokensAreGivenOnlyToStaff(): void
+    {
+        $em = static::entityManager();
+        $customer = $em->getRepository(TestUser::class)->findOneBy(['email' => 'customer@example.com']);
+        \assert($customer instanceof TestUser);
+
+        $this->send('POST', '/support/admin/api-tokens', ['name' => 'CI', 'user_id' => $customer->getId()]);
+        self::assertResponseRedirects();
+        self::assertSame(['API tokens can only be given to staff.'], $this->client->getRequest()->getSession()->getFlashBag()->get('error'));
+        self::assertSame([], $em->getRepository(ApiToken::class)->findAll());
+
+        // Nor are abilities added to one a customer has.
+        $token = (new ApiToken())->setUserId((string) $customer->getId())->setName('Old')->setToken(str_repeat('a', 64))->setAbilities([]);
+        $em->persist($token);
+        $em->flush();
+        $this->send('PATCH', '/support/admin/api-tokens/'.$token->getId(), ['abilities' => ['*']]);
+        self::assertResponseRedirects();
+        self::assertSame([], $token->getAbilities());
+    }
+
     public function testUsersPageListsHostUsersWithTheirRoles(): void
     {
         $page = $this->visit('/support/admin/users');

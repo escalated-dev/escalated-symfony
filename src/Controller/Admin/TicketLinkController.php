@@ -87,6 +87,10 @@ class TicketLinkController extends AbstractController
 
         $link = $this->em->getRepository(TicketLink::class)->findOneBy(['id' => $linkId]);
         if (null !== $link) {
+            // A link is removed only through one of its own tickets.
+            if (!\in_array($ticket->getId(), [$link->getParentTicket()?->getId(), $link->getChildTicket()?->getId()], true)) {
+                throw $this->createNotFoundException('Ticket link not found.');
+            }
             $this->ticketLinks->unlink($link);
         }
 

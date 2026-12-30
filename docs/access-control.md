@@ -192,6 +192,7 @@ also lists the read-only `endpoints` to give the identity provider:
 | `GET {route_prefix}/sso/login` | `escalated.sso.login` | Start sign-in with the chosen provider (404 while it is `none`) |
 | `GET {route_prefix}/sso/saml/metadata` | `escalated.sso.saml.metadata` | SP metadata XML; its URL is the default SP entity ID |
 | `POST {route_prefix}/sso/saml/acs` | `escalated.sso.saml.acs` | SAML assertion consumer (HTTP-POST binding) |
+| `GET {route_prefix}/sso/complete` | `escalated.sso.complete` | Finishes a SAML sign-in in the browser that started it |
 | `GET {route_prefix}/sso/oauth/callback` | `escalated.sso.oauth.callback` | OAuth 2 / OIDC redirect URI |
 | `GET\|POST {route_prefix}/sso/jwt/callback` | `escalated.sso.jwt.callback` | JWT hand-off (`jwt` parameter) |
 
@@ -211,7 +212,11 @@ signed, single-use message.
   (php-saml allows 180 seconds of drift). `InResponseTo` must name an
   AuthnRequest this install issued in the last 10 minutes, and each is answered
   once; the IDs are stored in the database because the IdP's cross-site POST
-  carries no SameSite=Lax session cookie. Unsolicited (IdP-initiated) responses
+  carries no SameSite=Lax session cookie. The assertion itself must name the
+  request too, unless the whole Response is signed. The ACS then redirects to
+  `sso/complete`, which signs the user in only in the browser that started the
+  request (a cookie set at `sso/login`), once and within two minutes.
+  Unsolicited (IdP-initiated) responses
   are refused unless `escalated.sso.allow_idp_initiated` is on. An assertion ID
   is accepted once.
 - **OAuth 2 / OIDC** (`league/oauth2-client`). Authorization-code flow with a

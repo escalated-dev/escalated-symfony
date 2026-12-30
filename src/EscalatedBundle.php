@@ -92,6 +92,7 @@ class EscalatedBundle extends AbstractBundle
         $builder->setParameter('escalated.plugins.sdk.runtime_command', $config['plugins']['sdk']['runtime_command'] ?? 'node node_modules/@escalated-dev/plugin-runtime/build/bin/escalated-plugins.js');
         $builder->setParameter('escalated.plugins.sdk.runtime_cwd', $config['plugins']['sdk']['runtime_cwd'] ?? '%kernel.project_dir%');
         $builder->registerForAutoconfiguration(Plugin\PluginInterface::class)->addTag('escalated.plugin');
+        $builder->registerForAutoconfiguration(Mail\Inbound\RemovableAttachmentStorageInterface::class)->addTag('escalated.attachment_storage');
 
         // Routes are not registered here. The container loader cannot read a
         // routing file; the host imports @EscalatedBundle/config/routes.yaml

@@ -44,6 +44,7 @@ class DataRetentionService
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly SettingsService $settings,
+        private readonly ?AttachmentRemover $attachments = null,
     ) {
     }
 
@@ -100,21 +101,25 @@ class DataRetentionService
      * verification codes are deleted. With $dryRun nothing changes and the
      * counts say what would have.
      *
+     * Attachment files go with their rows. `files_left` counts the files no
+     * storage here can delete, `files_failed` those that could not be deleted
+     * now: these keep their attachment and ticket until the next purge.
+     *
      * Each count is null when its setting is "never".
      *
-     * @return array{tickets: ?int, attachments: ?int, audit_logs: ?int, grace_expired: int, guest_verifications: int}
+     * @return array{tickets: ?int, attachments: ?int, audit_logs: ?int, grace_expired: int, guest_verifications: int, files_left: int, files_failed: int}
      */
     public function purge(bool $dryRun = false, bool $force = false, ?\DateTimeImmutable $now = null): array
     {
         $now ??= new \DateTimeImmutable();
-        $result = ['tickets' => null, 'attachments' => null, 'audit_logs' => null, 'grace_expired' => 0, 'guest_verifications' => 0];
+        $result = ['tickets' => null, 'attachments' => null, 'audit_logs' => null, 'grace_expired' => 0, 'guest_verifications' => 0, 'files_left' => 0, 'files_failed' => 0];
 
         if (null !== $cutoff = $this->cutoff('retention_closed_tickets', $now)) {
             $ids = $this->ids($this->closedTickets($cutoff));
             $result['tickets'] = \count($ids);
             if (!$dryRun && [] !== $ids) {
                 if ($force) {
-                    $this->hardDeleteTickets($ids);
+                    $result['tickets'] = $this->hardDeleteTickets($ids, $result);
                 } else {
                     $this->em->createQueryBuilder()
                         ->update(Ticket::class, 't')
@@ -128,14 +133,20 @@ class DataRetentionService
             }
         }
 
-        foreach (['attachments' => [Attachment::class, 'retention_attachments'], 'audit_logs' => [AuditLog::class, 'retention_audit_logs']] as $key => [$class, $setting]) {
-            if (null === $cutoff = $this->cutoff($setting, $now)) {
-                continue;
+        if (null !== $cutoff = $this->cutoff('retention_attachments', $now)) {
+            $expired = $this->olderThan(Attachment::class, $cutoff);
+            $result['attachments'] = $this->count($expired);
+            if (!$dryRun && $result['attachments'] > 0) {
+                $ids = array_map('intval', $expired->select('r.id')->getQuery()->getSingleColumnResult());
+                $result['attachments'] -= \count($this->removeAttachments($ids, $result));
             }
-            $result[$key] = $this->count($this->olderThan($class, $cutoff));
-            if (!$dryRun && $result[$key] > 0) {
+        }
+
+        if (null !== $cutoff = $this->cutoff('retention_audit_logs', $now)) {
+            $result['audit_logs'] = $this->count($this->olderThan(AuditLog::class, $cutoff));
+            if (!$dryRun && $result['audit_logs'] > 0) {
                 $this->em->createQueryBuilder()
-                    ->delete($class, 'r')
+                    ->delete(AuditLog::class, 'r')
                     ->where('r.createdAt < :cutoff')
                     ->setParameter('cutoff', $cutoff)
                     ->getQuery()
@@ -150,7 +161,7 @@ class DataRetentionService
             ->setParameter('grace', $now->modify('-'.self::GRACE_DAYS.' days')));
         $result['grace_expired'] = \count($graceIds);
         if (!$dryRun && [] !== $graceIds) {
-            $this->hardDeleteTickets($graceIds);
+            $result['grace_expired'] = $this->hardDeleteTickets($graceIds, $result);
         }
 
         $expired = $this->em->createQueryBuilder()
@@ -215,17 +226,85 @@ class DataRetentionService
     }
 
     /**
+     * Delete attachments with their files.
+     *
+     * @param list<int>           $ids
+     * @param array<string, ?int> &$result
+     *
+     * @return list<int> the ones that stay because their file could not be deleted
+     */
+    private function removeAttachments(array $ids, array &$result): array
+    {
+        $remover = $this->attachments ?? new AttachmentRemover($this->em);
+        $failed = [];
+        foreach ($ids as $id) {
+            $outcome = $remover->remove($id);
+            if (AttachmentRemover::FAILED === $outcome) {
+                $failed[] = $id;
+                ++$result['files_failed'];
+            } elseif (AttachmentRemover::FILE_LEFT === $outcome) {
+                ++$result['files_left'];
+            }
+        }
+
+        return $failed;
+    }
+
+    /**
+     * Delete the attachments of tickets and of their replies.
+     *
+     * @param list<int>           $ids
+     * @param array<string, ?int> &$result
+     *
+     * @return list<int> the tickets whose attachments are all gone
+     */
+    private function removeAttachmentsOf(array $ids, array &$result): array
+    {
+        $rows = $this->em->createQueryBuilder()
+            ->select('a.id AS id', 'IDENTITY(a.ticket) AS ticket', 'IDENTITY(r.ticket) AS replyTicket')
+            ->from(Attachment::class, 'a')
+            ->leftJoin('a.reply', 'r')
+            ->where('a.ticket IN (:ids)')
+            ->orWhere('r.ticket IN (:ids)')
+            ->setParameter('ids', $ids)
+            ->getQuery()
+            ->getArrayResult();
+        $owners = [];
+        foreach ($rows as $row) {
+            $owners[(int) $row['id']] = [(int) $row['ticket'], (int) $row['replyTicket']];
+        }
+
+        $keep = [];
+        foreach ($this->removeAttachments(array_keys($owners), $result) as $failed) {
+            $keep = [...$keep, ...$owners[$failed]];
+        }
+
+        return array_values(array_diff($ids, $keep));
+    }
+
+    /**
      * Delete tickets for good. Replies, attachments, activities and subject
      * links go with them through the ORM; chat sessions, ratings, links, side
      * conversations, tags and workflow logs through their cascading foreign
      * keys; followers, custom field values and delayed actions, which hold the
-     * ticket id without a foreign key, are deleted here.
+     * ticket id without a foreign key, are deleted here. So are attachments,
+     * first, because their files go with them; a ticket with a file that could
+     * not be deleted waits for the next purge.
      *
-     * @param list<int> $ids
+     * @param list<int>           $ids
+     * @param array<string, ?int> &$result
+     *
+     * @return int how many were deleted
      */
-    private function hardDeleteTickets(array $ids): void
+    private function hardDeleteTickets(array $ids, array &$result): int
     {
+        $deleted = 0;
         foreach (array_chunk($ids, 100) as $chunk) {
+            $chunk = $this->removeAttachmentsOf($chunk, $result);
+            if ([] === $chunk) {
+                continue;
+            }
+            $deleted += \count($chunk);
             $this->em->createQueryBuilder()->delete(TicketFollower::class, 'f')->where('f.ticketId IN (:ids)')->setParameter('ids', $chunk)->getQuery()->execute();
             $this->em->createQueryBuilder()->delete(DelayedAction::class, 'd')->where('d.ticketId IN (:ids)')->setParameter('ids', $chunk)->getQuery()->execute();
             $this->em->createQueryBuilder()->delete(CustomFieldValue::class, 'v')->where('v.entityType = :type')->andWhere('v.entityId IN (:ids)')->setParameter('type', 'ticket')->setParameter('ids', $chunk)->getQuery()->execute();
@@ -239,5 +318,7 @@ class DataRetentionService
             $this->em->flush();
             $this->em->clear();
         }
+
+        return $deleted;
     }
 }

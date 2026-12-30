@@ -147,7 +147,7 @@ abstract class TicketDeskController extends UiController
     {
         $agents = [];
         foreach ($this->users->agents() as $user) {
-            if (null !== $this->access && !$this->access->canAssign($ticket, $user['id'])) {
+            if (null !== $this->access && $this->access->restricted() && !$this->access->canAssign($ticket, $user['id'])) {
                 continue;
             }
             $agents[] = ['id' => $user['id'], 'name' => $user['name']];
@@ -211,7 +211,11 @@ abstract class TicketDeskController extends UiController
             return $this->invalid($request, ['agent_id' => 'The agent id field is required.'], ...$this->showRoute($ticket));
         }
 
-        $this->assignments->assign($ticket, $agentId, $this->currentUserKey());
+        try {
+            $this->assignments->assign($ticket, $agentId, $this->currentUserKey());
+        } catch (\InvalidArgumentException $e) {
+            return $this->invalid($request, ['agent_id' => $e->getMessage()], ...$this->showRoute($ticket));
+        }
         $this->addFlash('success', 'Ticket assigned.');
 
         return $this->back($request, ...$this->showRoute($ticket));
@@ -269,6 +273,11 @@ abstract class TicketDeskController extends UiController
             throw $this->createNotFoundException('Macro not found.');
         }
 
+        try {
+            $this->macros->authorize($macro, $ticket, $this->user());
+        } catch (\InvalidArgumentException $e) {
+            return $this->invalid($request, ['macro_id' => $e->getMessage()], ...$this->showRoute($ticket));
+        }
         $this->macros->apply($macro, $ticket, $me ?? $this->user()->getUserIdentifier());
         $this->addFlash('success', sprintf('Macro "%s" applied.', $macro->getName()));
 

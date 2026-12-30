@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Broadcasting\BroadcastableEvent;
 use Escalated\Symfony\Broadcasting\BroadcasterInterface;
@@ -128,7 +129,7 @@ class ChatSessionService
         // Attempt auto-routing
         $agentId = $this->routingService->findAvailableAgent($ticket->getDepartment(), $ticket);
         if (null !== $agentId) {
-            $this->assignAgent($session, $agentId);
+            $this->acceptChat($session, $agentId);
         }
 
         ($this->delivery ?? $this->broadcaster)->broadcast(new BroadcastableEvent(
@@ -151,33 +152,69 @@ class ChatSessionService
     }
 
     /**
+     * Give a waiting chat to the agent who accepts it. False when it is no
+     * longer waiting; of two agents accepting together, one gets it.
+     *
+     * @throws \InvalidArgumentException when the agent cannot access the
+     *                                   chat's ticket
+     */
+    public function acceptChat(ChatSession $session, int|string $agentId): bool
+    {
+        // Read again on the locked row: it may have been taken since it was loaded.
+        $accepted = $this->em->getConnection()->transactional(function () use ($session, $agentId): bool {
+            $current = $this->em->find(ChatSession::class, $session->getId(), LockMode::PESSIMISTIC_WRITE);
+            if (null === $current || !$current->isWaiting()) {
+                return false;
+            }
+            $this->join($current, $agentId);
+
+            return true;
+        });
+        if (true !== $accepted) {
+            return false;
+        }
+        $this->announceJoined($session, $agentId);
+
+        return true;
+    }
+
+    /**
      * Assign an agent to a chat session.
      */
     public function assignAgent(ChatSession $session, int|string $agentId): ChatSession
     {
-        $session->setAgentId($agentId);
-        $session->setStatus(ChatSession::STATUS_ACTIVE);
-        $session->setAgentJoinedAt(new \DateTimeImmutable());
+        $this->join($session, $agentId);
+        $this->announceJoined($session, $agentId);
 
+        return $session;
+    }
+
+    private function join(ChatSession $session, int|string $agentId): void
+    {
         $ticket = $session->getTicket();
         $this->access?->assertVisible($ticket);
         $this->access?->assertAssignable($ticket, $agentId);
+
+        $session->setAgentId($agentId);
+        $session->setStatus(ChatSession::STATUS_ACTIVE);
+        $session->setAgentJoinedAt(new \DateTimeImmutable());
         $ticket->setAssignedTo($agentId);
 
         $this->em->flush();
+    }
 
+    private function announceJoined(ChatSession $session, int|string $agentId): void
+    {
         $this->announce(EventNames::CHAT_ASSIGNED, $session, ['agent_id' => $agentId]);
 
         ($this->delivery ?? $this->broadcaster)->broadcast(new BroadcastableEvent(
             'chat.agent_joined',
-            sprintf('ticket.%d', $ticket->getId()),
+            sprintf('ticket.%d', $session->getTicket()->getId()),
             [
                 'session_id' => $session->getId(),
                 'agent_id' => $agentId,
             ]
         ));
-
-        return $session;
     }
 
     /**
@@ -241,7 +278,7 @@ class ChatSessionService
         if (null === $toAgentId) {
             $agentId = $this->routingService->findAvailableAgent($toDepartment, $ticket);
             if (null !== $agentId) {
-                $this->assignAgent($session, $agentId);
+                $this->acceptChat($session, $agentId);
             }
         }
 

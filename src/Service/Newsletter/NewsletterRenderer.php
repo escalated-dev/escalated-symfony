@@ -16,6 +16,8 @@ class NewsletterRenderer
 {
     private const ALLOWED_SCHEMES = ['http', 'https', 'mailto', 'tel'];
 
+    private const LINK = '#(<a\s[^>]*\bhref=)(["\'])(.*?)\2#i';
+
     public function __construct(
         private readonly Environment $twig,
         private readonly string $baseUrl,
@@ -23,10 +25,45 @@ class NewsletterRenderer
         private readonly bool $trackingEnabled = true,
         private readonly ?\Closure $markdownToHtml = null,
         private readonly array $brand = [],
+        private readonly string $secret = '',
     ) {
     }
 
-    public function render(NewsletterDelivery $delivery, $newsletter, $contact, ?array $template = null): string
+    /**
+     * $directLinks leaves links as they are instead of counting clicks: for
+     * previews, and for "view in browser", which shows the newsletter as it
+     * is now. Only links that are mailed are signed.
+     */
+    public function render(NewsletterDelivery $delivery, $newsletter, $contact, ?array $template = null, bool $directLinks = false): string
+    {
+        $themed = $this->renderUntracked($delivery, $newsletter, $contact, $template);
+        if (!$this->trackingEnabled) {
+            return $themed;
+        }
+
+        return $this->injectPixel($this->rewriteLinks($themed, $delivery, $directLinks), $delivery);
+    }
+
+    /** Whether a click-tracking link to $target was signed for this delivery's token. */
+    public function isSignedLink(string $token, string $target, string $signature): bool
+    {
+        return '' !== $this->secret && hash_equals($this->clickSignature($token, $target), $signature);
+    }
+
+    /** Whether the newsletter, as rendered for the delivery, links to $target. */
+    public function linksTo(string $target, NewsletterDelivery $delivery, $newsletter, $contact, ?array $template = null): bool
+    {
+        preg_match_all(self::LINK, $this->renderUntracked($delivery, $newsletter, $contact, $template), $links);
+
+        return \in_array($target, $links[3], true);
+    }
+
+    private function clickSignature(string $token, string $target): string
+    {
+        return substr(hash_hmac('sha256', "newsletter-click|{$token}|{$target}", $this->secret), 0, 32);
+    }
+
+    private function renderUntracked(NewsletterDelivery $delivery, $newsletter, $contact, ?array $template): string
     {
         $bodyMd = $newsletter->getBodyMarkdown() ?: ($template['body_markdown'] ?? '');
         $themeSlug = $newsletter->getTheme() ?: ($template['theme'] ?? $this->defaultTheme);
@@ -34,19 +71,13 @@ class NewsletterRenderer
         $body = $this->renderMarkdown($bodyMd ?? '');
         $body = $this->resolveMergeFields($body, $contact, $delivery);
 
-        $themed = $this->twig->render("@EscalatedNewsletter/{$themeSlug}.html.twig", [
+        return $this->twig->render("@EscalatedNewsletter/{$themeSlug}.html.twig", [
             'subject' => $newsletter->getSubject(),
             'body' => $body,
             'unsubscribe_url' => $this->unsubscribeUrl($delivery),
             'view_in_browser_url' => $this->viewInBrowserUrl($delivery),
             'brand' => array_merge(['name' => 'Support', 'accent' => '#2563eb'], $this->brand),
         ]);
-
-        if (!$this->trackingEnabled) {
-            return $themed;
-        }
-
-        return $this->injectPixel($this->rewriteLinks($themed, $delivery), $delivery);
     }
 
     public function unsubscribeUrl(NewsletterDelivery $d): string
@@ -105,14 +136,14 @@ class NewsletterRenderer
         return '';
     }
 
-    private function rewriteLinks(string $html, NewsletterDelivery $d): string
+    private function rewriteLinks(string $html, NewsletterDelivery $d, bool $directLinks): string
     {
         $unsub = $this->unsubscribeUrl($d);
         $view = $this->viewInBrowserUrl($d);
 
         return preg_replace_callback(
-            '#(<a\s[^>]*\bhref=)(["\'])(.*?)\2#i',
-            function ($m) use ($d, $unsub, $view) {
+            self::LINK,
+            function ($m) use ($d, $unsub, $view, $directLinks) {
                 $prefix = $m[1];
                 $quote = $m[2];
                 $href = $m[3];
@@ -129,8 +160,12 @@ class NewsletterRenderer
                 if (str_starts_with($href, $unsub) || str_starts_with($href, $view)) {
                     return $m[0];
                 }
+                if ($directLinks) {
+                    return $m[0];
+                }
                 $encoded = rtrim(strtr(base64_encode($href), '+/', '-_'), '=');
-                $tracked = rtrim($this->baseUrl, '/')."/escalated/n/c/{$d->getTrackingToken()}?u={$encoded}";
+                $tracked = rtrim($this->baseUrl, '/')."/escalated/n/c/{$d->getTrackingToken()}?u={$encoded}"
+                    .('' === $this->secret ? '' : '&amp;s='.$this->clickSignature($d->getTrackingToken(), $href));
 
                 return "{$prefix}{$quote}{$tracked}{$quote}";
             },

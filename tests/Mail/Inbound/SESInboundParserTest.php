@@ -17,6 +17,23 @@ class SESInboundParserTest extends TestCase
         $this->parser = new SESInboundParser();
     }
 
+    public function testTheSenderIsTheOneMailboxInTheFromHeader(): void
+    {
+        $from = fn (array $from, array $headers = []): string => $this->parser->parse([
+            'Type' => 'Notification',
+            'Message' => json_encode(['mail' => [
+                'commonHeaders' => ['from' => $from, 'to' => ['support@example.com'], 'subject' => 'Hi'],
+                'headers' => array_map(static fn (string $value): array => ['name' => 'From', 'value' => $value], $headers),
+            ]]),
+        ])->fromEmail;
+
+        $this->assertSame('alice@example.com', $from(['Alice <alice@example.com>'], ['Alice <alice@example.com>']));
+        $this->assertSame('', $from(['other@example.net, <alice@example.com>']));
+        $this->assertSame('', $from(['other@example.net', 'alice@example.com']));
+        $this->assertSame('', $from(['alice@example.com'], ['other@example.net']));
+        $this->assertSame('', $from(['alice@example.com'], ['alice@example.com', 'other@example.net']));
+    }
+
     public function testMissingStorageKeysDoNotCreateAnEmptyTicket(): void
     {
         $before = getenv('ESCALATED_SES_S3_BUCKET');

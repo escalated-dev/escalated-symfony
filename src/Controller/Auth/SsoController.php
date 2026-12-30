@@ -9,6 +9,7 @@ use Escalated\Symfony\Security\EnsureAdminVoter;
 use Escalated\Symfony\Security\EnsureAgentVoter;
 use Escalated\Symfony\Security\RequiresFeature;
 use Escalated\Symfony\Security\SsoException;
+use Escalated\Symfony\Service\SsoHandoff;
 use Escalated\Symfony\Service\SsoService;
 use Escalated\Symfony\Service\SsoUserResolver;
 use Psr\Log\LoggerInterface;
@@ -33,7 +34,8 @@ use Symfony\Component\Security\Http\Util\TargetPathTrait;
  * The user is signed in with Security::login() on the host firewall, so the
  * firewall's LoginSuccessEvent fires (the two-factor challenge still applies)
  * and the session is migrated. The IdP's posts to the ACS and JWT callback
- * are authenticated by the signed, single-use message.
+ * are authenticated by the signed, single-use message. A SAML answer to a
+ * sign-in started here is finished by complete(), in the same browser.
  */
 #[Route('/sso', name: 'escalated.sso.')]
 #[RequiresFeature(AccessFeatures::SSO)]
@@ -57,6 +59,7 @@ class SsoController extends AbstractController
         #[Autowire('%escalated.sso.redirect_to%')]
         private readonly ?string $redirectTo = null,
         ?LoggerInterface $logger = null,
+        private readonly ?SsoHandoff $handoff = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -99,7 +102,34 @@ class SsoController extends AbstractController
     {
         $this->requireProvider('saml');
 
-        return $this->signIn($request, fn (): array => $this->sso->validateSamlResponse((string) $request->request->get('SAMLResponse', '')));
+        $response = $request->request->all()['SAMLResponse'] ?? '';
+        $response = \is_string($response) ? $response : '';
+
+        try {
+            $identity = $this->sso->validateSamlResponse($response);
+            $requestId = $this->sso->samlRequestId($response);
+        } catch (SsoException $e) {
+            return $this->refuse($e);
+        }
+
+        // Without a request ID the IdP started the sign-in, which passes
+        // validation only when allow_idp_initiated is on.
+        if (null === $requestId) {
+            return $this->signIn($request, static fn (): array => $identity);
+        }
+
+        return $this->redirectToRoute('escalated.sso.complete', ['token' => $this->handoff()->seal($requestId, $identity)], Response::HTTP_SEE_OTHER);
+    }
+
+    /** The second half of a SAML sign-in, in the browser that started it. */
+    #[Route('/complete', name: 'complete', methods: ['GET'])]
+    public function complete(Request $request): Response
+    {
+        $this->requireProvider('saml');
+
+        $token = $request->query->all()['token'] ?? '';
+
+        return $this->signIn($request, fn (): array => $this->handoff()->open($request, \is_string($token) ? $token : ''));
     }
 
     #[Route('/oauth/callback', name: 'oauth.callback', methods: ['GET'])]
@@ -140,6 +170,11 @@ class SsoController extends AbstractController
         $token = $request->isMethod('POST') ? $request->request->get('jwt', $request->query->get('jwt', '')) : $request->query->get('jwt', '');
 
         return $this->signIn($request, fn (): array => $this->sso->validateJwtToken(\is_string($token) ? $token : ''));
+    }
+
+    private function handoff(): SsoHandoff
+    {
+        return $this->handoff ?? throw new \LogicException('SAML sign-in needs the SsoHandoff service.');
     }
 
     private function startOauth(Request $request): Response

@@ -119,7 +119,7 @@ class TicketController extends UiController
         }
         $departmentId = $payload['department_id'] ?? null;
         if (null !== $departmentId && '' !== $departmentId
-            && (!is_numeric($departmentId) || null === $this->em->getRepository(Department::class)->find((int) $departmentId))) {
+            && (!is_numeric($departmentId) || null === $this->em->getRepository(Department::class)->findOneBy(['id' => (int) $departmentId, 'isActive' => true]))) {
             $errors['department_id'] = 'The selected department is invalid.';
         }
         $type = $payload['ticket_type'] ?? null;

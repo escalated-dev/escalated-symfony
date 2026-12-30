@@ -215,7 +215,8 @@ final class TicketAccess implements ResetInterface
 
     public function canAssign(Ticket $ticket, int|string $id): bool
     {
-        if (!UserKeyResolver::isPossible($id)) {
+        $id = UserKeyResolver::normalize($id);
+        if (null === $id || !UserKeyResolver::isPossible($id)) {
             return false;
         }
         // Only staff, whatever the visibility.

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Security;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\EntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
+use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\ChatRoutingRule;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Security\TicketAccess;
@@ -35,6 +37,17 @@ final class TicketAccessTest extends TestCase
                 $_ENV['ESCALATED_USER_KEY_TYPE'] = $previous;
             }
         }
+    }
+
+    public function testANumericStringIsAnIntegerKey(): void
+    {
+        $agents = $this->createMock(EntityRepository::class);
+        $agents->method('findOneBy')->willReturnCallback(static fn (array $by): ?AgentProfile => ['userId' => 42] === $by ? new AgentProfile() : null);
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('getRepository')->willReturn($agents);
+        $access = new TicketAccess($em, new UserKeyResolver($em), $this->createMock(ManagerRegistry::class));
+
+        self::assertTrue($access->canAssign(new Ticket(), '42'));
     }
 
     public function testRoutingDoesNotLookUpOnlineAgentsAgain(): void

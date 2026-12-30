@@ -53,9 +53,21 @@ class TicketStatusRepository extends ServiceEntityRepository
      */
     public static function applyStatus(EntityManagerInterface $em, Ticket $ticket, string $value): void
     {
-        $repository = \array_key_exists($value, Ticket::TRANSITIONS) ? null : $em->getRepository(TicketStatus::class);
-        $custom = $repository instanceof self ? $repository->findCustomBySlug($value) : null;
+        $custom = self::custom($em, $value);
         null === $custom ? $ticket->setStatus($value) : $ticket->applyCustomStatus($custom);
+    }
+
+    /** The built-in status applyStatus() gives a ticket for this input. */
+    public static function builtInStatus(EntityManagerInterface $em, string $value): string
+    {
+        return self::custom($em, $value)?->anchor() ?? $value;
+    }
+
+    private static function custom(EntityManagerInterface $em, string $value): ?TicketStatus
+    {
+        $repository = \array_key_exists($value, Ticket::TRANSITIONS) ? null : $em->getRepository(TicketStatus::class);
+
+        return $repository instanceof self ? $repository->findCustomBySlug($value) : null;
     }
 
     /**

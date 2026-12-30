@@ -14,6 +14,7 @@ use Escalated\Symfony\Entity\Role;
 use Escalated\Symfony\Entity\RoleUser;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Entity\TicketLink;
+use Escalated\Symfony\Entity\TicketStatus;
 use Escalated\Symfony\Security\PermissionSeeder;
 use Escalated\Symfony\Security\RoutePermissions;
 use Escalated\Symfony\Service\ApiTokenService;
@@ -584,7 +585,9 @@ final class RolesPermissionsTest extends EscalatedWebTestCase
         $ticket = $this->ticket();
         $em = static::entityManager();
         $macro = fn (string $type, mixed $value): int => $this->macro([['type' => 'set_priority', 'value' => 'urgent'], ['type' => $type, 'value' => $value]]);
-        $refused = [$macro('assign', $this->agent->getId()), $macro('set_status', 'closed'), $macro('add_reply', 'Hello'), $macro('add_note', 'Hello')];
+        $em->persist((new TicketStatus())->setSlug('refunded')->setLabel('Refunded')->setCategory(TicketStatus::CATEGORY_SOLVED));
+        $em->flush();
+        $refused = [$macro('assign', $this->agent->getId()), $macro('set_status', 'closed'), $macro('set_status', 'refunded'), $macro('add_reply', 'Hello'), $macro('add_note', 'Hello')];
         $allowed = $macro('set_status', 'in_progress');
         $this->client->loginUser($this->agent);
 

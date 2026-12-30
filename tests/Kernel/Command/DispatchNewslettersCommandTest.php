@@ -8,7 +8,10 @@ use Escalated\Symfony\Command\DispatchNewslettersCommand;
 use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
 use Escalated\Symfony\Entity\Newsletter\NewsletterList;
+use Escalated\Symfony\Entity\Newsletter\NewsletterListMember;
 use Escalated\Symfony\Entity\Newsletter\NewsletterTemplate;
+use Escalated\Symfony\Service\Newsletter\BounceSuppressionStore;
+use Escalated\Symfony\Service\Newsletter\ContactSegmentResolver;
 use Escalated\Symfony\Service\Newsletter\NewsletterDispatcher;
 use Escalated\Symfony\Service\Newsletter\NewsletterPlanner;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
@@ -45,6 +48,46 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
 
         self::assertSame([$ids[0]], $planned);
         self::assertSame(['sending', 'draft'], $db->fetchFirstColumn("SELECT status FROM {$table} ORDER BY id"));
+    }
+
+    public function testLargeNewslettersArePlannedOneAfterTheOther(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $em->persist($list = (new NewsletterList())->setName('Readers')->setKind('static'));
+        $contacts = [];
+        for ($i = 0; $i < 500; ++$i) {
+            $em->persist($contacts[] = (new Contact())->setEmail("reader{$i}@example.com"));
+        }
+        $em->flush();
+        foreach ($contacts as $contact) {
+            $em->persist((new NewsletterListMember())->setListId((int) $list->getId())->setContactId((int) $contact->getId()));
+        }
+        foreach (['First', 'Second'] as $subject) {
+            $em->persist((new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId((int) $list->getId())
+                ->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour')));
+        }
+        $em->flush();
+        $em->clear();
+
+        $planner = new NewsletterPlanner($em, new ContactSegmentResolver($em), $this->sendsToAll());
+        $dispatcher = $this->createMock(NewsletterDispatcher::class);
+        $dispatcher->expects(self::once())->method('dispatchBatch');
+        (new CommandTester(new DispatchNewslettersCommand($em, $planner, $dispatcher, true)))->execute([]);
+
+        $table = $em->getClassMetadata(Newsletter::class)->getTableName();
+        self::assertEquals(
+            [['status' => 'sending', 'summary_total' => 500], ['status' => 'sending', 'summary_total' => 500]],
+            $em->getConnection()->fetchAllAssociative("SELECT status, summary_total FROM {$table} ORDER BY id"),
+        );
+    }
+
+    private function sendsToAll(): BounceSuppressionStore
+    {
+        $bounces = $this->createMock(BounceSuppressionStore::class);
+        $bounces->method('filterSendable')->willReturnArgument(0);
+
+        return $bounces;
     }
 
     public function testNewslettersAndWhatBelongsToThemCanBeSaved(): void

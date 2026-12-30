@@ -52,7 +52,7 @@ class NewsletterPlanner
         $emails = array_column($contacts, 'email');
         $sendable = array_flip(array_map('strtolower', $this->bounces->filterSendable($emails)));
 
-        $batch = 0;
+        $batch = [];
         foreach ($contacts as $c) {
             if (!isset($sendable[strtolower($c['email'])])) {
                 continue;
@@ -66,9 +66,12 @@ class NewsletterPlanner
                 ->setAttemptCount(0)
                 ->setIsTest(false);
             $this->em->persist($row);
-            if (0 === ++$batch % 500) {
+            $batch[] = $row;
+            if (500 === \count($batch)) {
                 $this->em->flush();
-                $this->em->clear(NewsletterDelivery::class);
+                // Not clear(): on ORM 3 that also lets go of the newsletter.
+                array_walk($batch, fn (NewsletterDelivery $sent) => $this->em->detach($sent));
+                $batch = [];
             }
         }
         $this->em->flush();

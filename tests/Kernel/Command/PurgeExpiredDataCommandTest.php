@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Command;
 
+use Doctrine\ORM\Decorator\EntityManagerDecorator;
+use Doctrine\ORM\QueryBuilder;
 use Escalated\Symfony\Entity\Attachment;
 use Escalated\Symfony\Entity\AuditLog;
 use Escalated\Symfony\Entity\GuestVerification;
@@ -199,6 +201,7 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
     {
         $storage = new class implements \Escalated\Symfony\Mail\Inbound\RemovableAttachmentStorageInterface {
             public bool $broken = true;
+            public int $calls = 0;
             /** @var list<string> */
             public array $deleted = [];
 
@@ -214,6 +217,7 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
 
             public function delete(string $path): void
             {
+                ++$this->calls;
                 if ($this->broken) {
                     throw new \RuntimeException('unreachable');
                 }
@@ -226,11 +230,14 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
         $retention = new DataRetentionService($em, $settings, new AttachmentRemover($em, [$storage]));
         $gone = $this->ticket(Ticket::STATUS_OPEN, null);
         $gone->setDeletedAt(new \DateTimeImmutable('-31 days'));
-        $em->persist((new Attachment())->setTicket($gone)->setDisk('s3')->setOriginalFilename('a')->setStoredFilename('a')->setPath('a'));
-        $em->flush();
+        // Past its own retention as well: tried and counted once per purge.
+        $this->set('retention_attachments', '1_year');
+        $this->attachment($gone, '-400 days', 'a');
+        $em->createQuery('UPDATE '.Attachment::class." a SET a.disk = 's3'")->execute();
 
         $result = $retention->purge();
         self::assertSame([0, 1], [$result['grace_expired'], $result['files_failed']]);
+        self::assertSame(1, $storage->calls);
         self::assertSame(1, $this->rows(Ticket::class));
         self::assertSame(1, $this->rows(Attachment::class));
 
@@ -238,6 +245,55 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
         self::assertSame(1, $retention->purge()['grace_expired']);
         self::assertSame(['a'], $storage->deleted);
         self::assertSame(0, $this->rows(Ticket::class));
+    }
+
+    public function testAnAttachmentStaysWhenItsDirectoryCannotBeReached(): void
+    {
+        $root = sys_get_temp_dir().'/escalated-purge-'.bin2hex(random_bytes(6));
+        $path = (new LocalFileAttachmentStorage($root))->put('a.txt', 'x', 'text/plain');
+        $this->attachment($this->ticket(Ticket::STATUS_OPEN, null), '-1 day', $path);
+        $em = self::entityManager();
+        $id = (int) $em->createQuery('SELECT a.id FROM '.Attachment::class.' a')->getSingleScalarResult();
+        $remover = new AttachmentRemover($em);
+
+        rename($root, $root.'-away');
+        try {
+            self::assertSame([$id => AttachmentRemover::FAILED], $remover->remove([$id]));
+            self::assertSame(1, $this->rows(Attachment::class));
+        } finally {
+            rename($root.'-away', $root);
+            unlink($path);
+        }
+
+        // Back, and the file is not in it.
+        self::assertSame([$id => AttachmentRemover::DELETED], $remover->remove([$id]));
+        self::assertSame(0, $this->rows(Attachment::class));
+        rmdir($root);
+    }
+
+    public function testFilesInUseAreLookedUpOncePerBatch(): void
+    {
+        $ticket = $this->ticket(Ticket::STATUS_OPEN, null);
+        // The last two share a file, which goes with the second of them.
+        foreach (['a', 'b', 'c', 'd', 'd'] as $path) {
+            $this->attachment($ticket, '-1 day', $path);
+        }
+        $em = new class(self::entityManager()) extends EntityManagerDecorator {
+            public int $queries = 0;
+
+            public function createQueryBuilder(): QueryBuilder
+            {
+                ++$this->queries;
+
+                return parent::createQueryBuilder();
+            }
+        };
+        $ids = array_map('intval', $em->createQuery('SELECT a.id FROM '.Attachment::class.' a ORDER BY a.id')->getSingleColumnResult());
+
+        $left = AttachmentRemover::FILE_LEFT;
+        self::assertSame(array_combine($ids, [$left, $left, $left, AttachmentRemover::DELETED, $left]), (new AttachmentRemover($em))->remove($ids));
+        // Two lookups and a delete for each.
+        self::assertSame(2 + 5, $em->queries);
     }
 
     /**

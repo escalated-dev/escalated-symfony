@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Security;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Escalated\Symfony\Doctrine\UserIdType;
 use Symfony\Component\Security\Core\User\UserInterface;
 
 /**
@@ -93,5 +94,18 @@ class UserKeyResolver
         }
 
         return is_numeric($id) ? (int) $id : (string) $id;
+    }
+
+    /**
+     * Whether a normalized key can be one of the host's: PostgreSQL refuses to
+     * compare an integer column with anything else.
+     */
+    public static function isPossible(int|string $key): bool
+    {
+        return match (UserIdType::keyType()) {
+            'int' => \is_int($key) && abs($key) <= 2147483647,
+            'bigint' => \is_int($key),
+            default => true,
+        };
     }
 }

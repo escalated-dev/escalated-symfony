@@ -39,27 +39,27 @@ class DispatchNewslettersCommand extends Command
             return Command::SUCCESS;
         }
 
+        // Ids, not entities: each newsletter is read once it is claimed.
         $due = $this->em->createQueryBuilder()
-            ->select('n')
+            ->select('n.id')
             ->from(Newsletter::class, 'n')
             ->where('n.status = :status')
             ->andWhere('n.scheduledAt <= :now')
             ->setParameter('status', 'scheduled')
             ->setParameter('now', new \DateTimeImmutable())
             ->getQuery()
-            ->getResult();
+            ->getSingleColumnResult();
 
-        foreach ($due as $newsletter) {
-            if ($newsletter instanceof Newsletter) {
-                // Planned only by the run that claims it, and only while it is
-                // still scheduled and due. Undone together when planning fails.
-                $this->em->getConnection()->transactional(function () use ($io, $newsletter): void {
-                    if ($this->claim($newsletter)) {
-                        $io->writeln(sprintf('Planning newsletter #%d', $newsletter->getId()));
-                        $this->planner->plan($newsletter);
-                    }
-                });
-            }
+        foreach ($due as $id) {
+            // Planned only by the run that claims it, and only while it is
+            // still scheduled and due. Undone together when planning fails.
+            $this->em->getConnection()->transactional(function () use ($io, $id): void {
+                $newsletter = $this->claim((int) $id);
+                if (null !== $newsletter) {
+                    $io->writeln(sprintf('Planning newsletter #%d', $id));
+                    $this->planner->plan($newsletter);
+                }
+            });
         }
 
         $io->writeln('Dispatching batch...');
@@ -69,7 +69,7 @@ class DispatchNewslettersCommand extends Command
         return Command::SUCCESS;
     }
 
-    private function claim(Newsletter $newsletter): bool
+    private function claim(int $id): ?Newsletter
     {
         $claimed = $this->em->createQueryBuilder()
             ->update(Newsletter::class, 'n')
@@ -78,17 +78,20 @@ class DispatchNewslettersCommand extends Command
             ->andWhere('n.status = :scheduled')
             ->andWhere('n.scheduledAt <= :now')
             ->setParameter('sending', 'sending')
-            ->setParameter('id', $newsletter->getId())
+            ->setParameter('id', $id)
             ->setParameter('scheduled', 'scheduled')
             ->setParameter('now', new \DateTimeImmutable())
             ->getQuery()
             ->execute();
         if (1 !== $claimed) {
-            return false;
+            return null;
         }
-        // It may have been edited since it was loaded.
-        $this->em->refresh($newsletter);
+        $newsletter = $this->em->find(Newsletter::class, $id);
+        if (null !== $newsletter) {
+            // A copy loaded before the claim still says it is scheduled.
+            $this->em->refresh($newsletter);
+        }
 
-        return true;
+        return $newsletter;
     }
 }

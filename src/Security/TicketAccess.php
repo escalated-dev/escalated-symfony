@@ -215,6 +215,9 @@ final class TicketAccess implements ResetInterface
 
     public function canAssign(Ticket $ticket, int|string $id): bool
     {
+        if (!UserKeyResolver::isPossible($id)) {
+            return false;
+        }
         // Only staff, whatever the visibility.
         $agent = null !== $this->em->getRepository(AgentProfile::class)->findOneBy(['userId' => $id]);
         if ($agent && !$this->restricted()) {

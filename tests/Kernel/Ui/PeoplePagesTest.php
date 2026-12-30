@@ -67,6 +67,10 @@ final class PeoplePagesTest extends EscalatedWebTestCase
         self::assertSame(['API tokens can only be given to staff.'], $this->client->getRequest()->getSession()->getFlashBag()->get('error'));
         self::assertSame([], $em->getRepository(ApiToken::class)->findAll());
 
+        $this->send('POST', '/support/admin/api-tokens', ['name' => 'CI', 'user_id' => 'customer@example.com']);
+        // The first message is still there: no page has shown it.
+        self::assertSame(array_fill(0, 2, 'API tokens can only be given to staff.'), $this->client->getRequest()->getSession()->getFlashBag()->get('error'));
+
         // Nor are abilities added to one a customer has.
         $token = (new ApiToken())->setUserId((string) $customer->getId())->setName('Old')->setToken(str_repeat('a', 64))->setAbilities([]);
         $em->persist($token);

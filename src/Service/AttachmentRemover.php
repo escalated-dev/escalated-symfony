@@ -31,48 +31,71 @@ class AttachmentRemover
     ) {
     }
 
-    /** @return self::DELETED|self::FILE_LEFT|self::FAILED */
-    public function remove(int $id): string
+    /**
+     * @param list<int> $ids
+     *
+     * @return array<int, self::DELETED|self::FILE_LEFT|self::FAILED> by id
+     */
+    public function remove(array $ids): array
     {
-        $row = $this->em->createQueryBuilder()
-            ->select('a.disk AS disk', 'a.path AS path', 'a.storedFilename AS name')
-            ->from(Attachment::class, 'a')
-            ->where('a.id = :id')
-            ->setParameter('id', $id)
-            ->getQuery()
-            ->getOneOrNullResult();
-        if (null === $row) {
-            return self::DELETED;
-        }
+        $outcomes = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $rows = $this->rows('id', $chunk);
+            // How many attachments use each file, looked up once per batch.
+            $uses = array_count_values(array_map(
+                self::file(...),
+                $this->rows('path', array_values(array_unique(array_column($rows, 'path')))),
+            ));
 
-        $outcome = self::DELETED;
-        if ('' !== $row['path'] && !$this->isShared($id, $row['disk'], $row['path'])) {
-            try {
-                $outcome = $this->deleteFile($row['disk'], $row['path'], $row['name']) ? self::DELETED : self::FILE_LEFT;
-            } catch (\Throwable) {
-                return self::FAILED;
+            foreach ($rows as $row) {
+                $id = (int) $row['id'];
+                $file = self::file($row);
+                $outcomes[$id] = self::DELETED;
+                if ('' !== $row['path'] && 1 === $uses[$file]) {
+                    try {
+                        $outcomes[$id] = $this->deleteFile($row['disk'], $row['path'], $row['name']) ? self::DELETED : self::FILE_LEFT;
+                    } catch (\Throwable) {
+                        $outcomes[$id] = self::FAILED;
+                        continue;
+                    }
+                }
+
+                $this->em->createQueryBuilder()->delete(Attachment::class, 'a')->where('a.id = :id')->setParameter('id', $id)->getQuery()->execute();
+                --$uses[$file];
             }
         }
 
-        $this->em->createQueryBuilder()->delete(Attachment::class, 'a')->where('a.id = :id')->setParameter('id', $id)->getQuery()->execute();
-
-        return $outcome;
+        return $outcomes;
     }
 
-    private function isShared(int $id, string $disk, string $path): bool
+    /**
+     * @param list<int|string> $values
+     *
+     * @return list<array{id: int, disk: string, path: string, name: string}>
+     */
+    private function rows(string $field, array $values): array
     {
-        $others = $this->em->createQueryBuilder()
-            ->select('a.disk AS disk', 'a.path AS path')
+        if ([] === $values) {
+            return [];
+        }
+
+        return $this->em->createQueryBuilder()
+            ->select('a.id AS id', 'a.disk AS disk', 'a.path AS path', 'a.storedFilename AS name')
             ->from(Attachment::class, 'a')
-            ->where('a.path = :path')
-            ->andWhere('a.id <> :id')
-            ->setParameter('path', $path)
-            ->setParameter('id', $id)
+            ->where("a.{$field} IN (:values)")
+            ->setParameter('values', $values)
             ->getQuery()
             ->getArrayResult();
+    }
 
-        // Compared here because a database may ignore letter case.
-        return \in_array(['disk' => $disk, 'path' => $path], $others, true);
+    /**
+     * Compared here because a database may ignore letter case.
+     *
+     * @param array{disk: string, path: string} $row
+     */
+    private static function file(array $row): string
+    {
+        return $row['disk'].':'.$row['path'];
     }
 
     /** Whether something here could delete the file. */
@@ -89,10 +112,22 @@ class AttachmentRemover
         if ('local' !== $disk || !LocalFileAttachmentStorage::wrote($path, $storedName)) {
             return false;
         }
-        if (is_file($path) && !@unlink($path)) {
+        clearstatcache(true, $path);
+        if (is_file($path) ? !@unlink($path) : !self::isMissing($path)) {
             throw new \RuntimeException("Cannot delete file: {$path}");
         }
 
         return true;
+    }
+
+    /**
+     * Whether the file is known to be gone, not merely out of reach: its
+     * directory can be read and entered, and nothing by its name is there.
+     */
+    private static function isMissing(string $path): bool
+    {
+        $directory = \dirname($path);
+
+        return is_readable($directory) && is_dir($directory.'/.') && !file_exists($path);
     }
 }

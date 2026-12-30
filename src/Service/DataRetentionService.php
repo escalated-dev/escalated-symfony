@@ -41,6 +41,9 @@ class DataRetentionService
         '5_years' => 1825,
     ];
 
+    /** @var list<int> the attachments whose files could not be deleted in this purge */
+    private array $failedAttachments = [];
+
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly SettingsService $settings,
@@ -112,6 +115,7 @@ class DataRetentionService
     public function purge(bool $dryRun = false, bool $force = false, ?\DateTimeImmutable $now = null): array
     {
         $now ??= new \DateTimeImmutable();
+        $this->failedAttachments = [];
         $result = ['tickets' => null, 'attachments' => null, 'audit_logs' => null, 'grace_expired' => 0, 'guest_verifications' => 0, 'files_left' => 0, 'files_failed' => 0];
 
         if (null !== $cutoff = $this->cutoff('retention_closed_tickets', $now)) {
@@ -236,18 +240,17 @@ class DataRetentionService
     private function removeAttachments(array $ids, array &$result): array
     {
         $remover = $this->attachments ?? new AttachmentRemover($this->em);
-        $failed = [];
-        foreach ($ids as $id) {
-            $outcome = $remover->remove($id);
+        // One that failed earlier in this purge is not tried again.
+        foreach ($remover->remove(array_values(array_diff($ids, $this->failedAttachments))) as $id => $outcome) {
             if (AttachmentRemover::FAILED === $outcome) {
-                $failed[] = $id;
+                $this->failedAttachments[] = $id;
                 ++$result['files_failed'];
             } elseif (AttachmentRemover::FILE_LEFT === $outcome) {
                 ++$result['files_left'];
             }
         }
 
-        return $failed;
+        return array_values(array_intersect($ids, $this->failedAttachments));
     }
 
     /**

@@ -176,7 +176,7 @@ class ApiTokenController extends AbstractController
     {
         $owner = UserKeyResolver::normalize($ownerId);
         $self = $this->currentUserId();
-        if (null === $owner || null === $self || !$this->isStaff($owner, $self)) {
+        if (null === $owner || null === $self || !UserKeyResolver::isPossible($owner) || !$this->isStaff($owner, $self)) {
             return 'API tokens can only be given to staff.';
         }
 

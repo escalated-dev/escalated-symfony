@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
-use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Broadcasting\BroadcastableEvent;
 use Escalated\Symfony\Broadcasting\BroadcasterInterface;
@@ -160,17 +159,32 @@ class ChatSessionService
      */
     public function acceptChat(ChatSession $session, int|string $agentId): bool
     {
-        // Read again on the locked row: it may have been taken since it was loaded.
+        // Before the transaction, whose first statement has to be the claim:
+        // SQLite refuses a write after a read that another write overtook.
+        $this->access?->assertVisible($session->getTicket());
+        $this->access?->assertAssignable($session->getTicket(), $agentId);
+
         $accepted = $this->em->getConnection()->transactional(function () use ($session, $agentId): bool {
-            $current = $this->em->find(ChatSession::class, $session->getId(), LockMode::PESSIMISTIC_WRITE);
-            if (null === $current || !$current->isWaiting()) {
+            $claimed = $this->em->createQueryBuilder()
+                ->update(ChatSession::class, 's')
+                ->set('s.status', ':active')
+                ->where('s.id = :id')
+                ->andWhere('s.status = :waiting')
+                ->setParameter('active', ChatSession::STATUS_ACTIVE)
+                ->setParameter('id', $session->getId())
+                ->setParameter('waiting', ChatSession::STATUS_WAITING)
+                ->getQuery()
+                ->execute();
+            if (1 !== $claimed) {
                 return false;
             }
-            $this->join($current, $agentId);
+            $this->join($session, $agentId);
 
             return true;
         });
         if (true !== $accepted) {
+            $this->em->refresh($session);
+
             return false;
         }
         $this->announceJoined($session, $agentId);

@@ -116,6 +116,10 @@ class MacroService
     public function authorize(Macro $macro, Ticket $ticket, UserInterface $user): void
     {
         foreach ($macro->getActions() as $action) {
+            // Not an action; apply() passes over it too.
+            if (!\is_array($action)) {
+                continue;
+            }
             foreach (RoutePermissions::requiredForMacroAction($action) as $slug) {
                 if (null !== $this->permissions && !$this->permissions->allows($user, $slug)) {
                     throw new AccessDeniedException('You do not have the required permission: '.$slug);

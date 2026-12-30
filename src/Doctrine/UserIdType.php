@@ -50,7 +50,7 @@ final class UserIdType extends Type
         return $value;
     }
 
-    private static function keyType(): string
+    public static function keyType(): string
     {
         $raw = strtolower(trim((string) ($_ENV['ESCALATED_USER_KEY_TYPE'] ?? getenv('ESCALATED_USER_KEY_TYPE') ?: 'int')));
 

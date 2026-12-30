@@ -15,7 +15,7 @@ The package is not on Packagist. Add the GitHub repository to your app's
 
 ```bash
 composer config repositories.escalated-symfony vcs https://github.com/escalated-dev/escalated-symfony.git
-composer require escalated-dev/escalated-symfony:^0.3.16
+composer require escalated-dev/escalated-symfony:^0.3.17
 ```
 
 `composer update` then picks up later 0.3.x releases from the same repository.

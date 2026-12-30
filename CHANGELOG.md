@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+## [0.3.17] - 2026-12-29
+
 ### Security
 
 - The chat widget keeps only known-safe HTML elements and attributes in replies and knowledge base articles. The bundle is built from `@escalated-dev/escalated` 0.12.16.
+- Turning two-factor off needs an authenticator or recovery code. The attempts count towards the same limit as the challenge, 5 per minute per user, also for simultaneous requests and when the host rolls its own transaction back. An unfinished setup is still removed without a code.
+- Two-factor throttling and other 429 or 503 answers keep their `Retry-After` header on Inertia requests.
+- An authenticator or recovery code can be used only once, also by two sign-ins at the same moment.
+- Confirming a two-factor setup that was removed or replaced at the same moment no longer reports that two-factor is on. A user has one enrolment at most: a second setup started at the same moment, or while the earlier one is confirmed, is refused and shows no secret.
 
 ### Fixed
 
@@ -16,13 +22,6 @@
 ### Documentation
 
 - The quick start and getting started guide add the GitHub repository as a Composer VCS repository before `composer require`, because the package is not on Packagist.
-
-### Security
-
-- Turning two-factor off needs an authenticator or recovery code. The attempts count towards the same limit as the challenge, 5 per minute per user, also for simultaneous requests and when the host rolls its own transaction back. An unfinished setup is still removed without a code.
-- Two-factor throttling and other 429 or 503 answers keep their `Retry-After` header on Inertia requests.
-- An authenticator or recovery code can be used only once, also by two sign-ins at the same moment.
-- Confirming a two-factor setup that was removed or replaced at the same moment no longer reports that two-factor is on. A user has one enrolment at most: a second setup started at the same moment, or while the earlier one is confirmed, is refused and shows no secret.
 
 ### Upgrading
 

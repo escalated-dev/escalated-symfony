@@ -538,11 +538,7 @@ final class RolesPermissionsTest extends EscalatedWebTestCase
         $this->give($this->admin, $this->customRole('Writer', ['newsletters.manage']));
         $this->client->loginUser($this->admin);
         $em = static::entityManager();
-        // The columns are mutable dates, which DBAL 4 takes at their word.
         $save = static function (Newsletter|NewsletterList $entity) use ($em): int {
-            foreach (['createdAt', 'updatedAt'] as $property) {
-                (new \ReflectionProperty($entity, $property))->setValue($entity, new \DateTime());
-            }
             $em->persist($entity);
             $em->flush();
 

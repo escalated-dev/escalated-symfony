@@ -50,10 +50,10 @@ class Newsletter
     #[ORM\Column(length: 16, options: ['default' => 'draft'])]
     private string $status = 'draft';
 
-    #[ORM\Column(name: 'scheduled_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'scheduled_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $scheduledAt = null;
 
-    #[ORM\Column(name: 'sent_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'sent_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $sentAt = null;
 
     #[ORM\Column(name: 'created_by', type: UserIdType::NAME, nullable: true)]
@@ -80,10 +80,10 @@ class Newsletter
     #[ORM\Column(name: 'summary_complained', type: Types::INTEGER, options: ['default' => 0])]
     private int $summaryComplained = 0;
 
-    #[ORM\Column(name: 'created_at', type: Types::DATETIME_MUTABLE)]
+    #[ORM\Column(name: 'created_at', type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeInterface $createdAt;
 
-    #[ORM\Column(name: 'updated_at', type: Types::DATETIME_MUTABLE)]
+    #[ORM\Column(name: 'updated_at', type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeInterface $updatedAt;
 
     public function __construct()
@@ -212,7 +212,7 @@ class Newsletter
 
     public function setScheduledAt(?\DateTimeInterface $v): self
     {
-        $this->scheduledAt = $v;
+        $this->scheduledAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }
@@ -224,7 +224,7 @@ class Newsletter
 
     public function setSentAt(?\DateTimeInterface $v): self
     {
-        $this->sentAt = $v;
+        $this->sentAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }

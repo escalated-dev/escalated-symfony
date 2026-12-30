@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Command;
 
 use Escalated\Symfony\Command\DispatchNewslettersCommand;
+use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
+use Escalated\Symfony\Entity\Newsletter\NewsletterList;
+use Escalated\Symfony\Entity\Newsletter\NewsletterTemplate;
 use Escalated\Symfony\Service\Newsletter\NewsletterDispatcher;
 use Escalated\Symfony\Service\Newsletter\NewsletterPlanner;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
@@ -21,9 +24,6 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         foreach (['First', 'Second'] as $subject) {
             $newsletter = (new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId(1)
                 ->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour'));
-            foreach (['createdAt', 'updatedAt'] as $property) {
-                (new \ReflectionProperty($newsletter, $property))->setValue($newsletter, new \DateTime());
-            }
             $em->persist($newsletter);
             $em->flush();
             $ids[] = (int) $newsletter->getId();
@@ -45,5 +45,29 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
 
         self::assertSame([$ids[0]], $planned);
         self::assertSame(['sending', 'draft'], $db->fetchFirstColumn("SELECT status FROM {$table} ORDER BY id"));
+    }
+
+    public function testNewslettersAndWhatBelongsToThemCanBeSaved(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $at = new \DateTime('2030-01-02 03:04:05');
+        $contact = (new Contact())->setEmail('jane@example.com')->setMarketingOptOutAt($at);
+        $list = (new NewsletterList())->setName('Readers');
+        $template = (new NewsletterTemplate())->setName('Plain');
+        $newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setTargetListId(1)
+            ->setScheduledAt($at)->setSentAt($at);
+        foreach ([$contact, $list, $template, $newsletter] as $entity) {
+            $em->persist($entity);
+        }
+        $em->flush();
+        $em->clear();
+
+        $saved = $em->getRepository(Newsletter::class)->findOneBy(['subject' => 'News']);
+        self::assertEquals($at, $saved->getScheduledAt());
+        self::assertEquals($at, $em->getRepository(Contact::class)->findOneBy(['email' => 'jane@example.com'])->getMarketingOptOutAt());
+        $saved->setSubject('Changed');
+        $em->flush();
+        self::assertSame(1, $em->getRepository(Newsletter::class)->count(['subject' => 'Changed']));
     }
 }

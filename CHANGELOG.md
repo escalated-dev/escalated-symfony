@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Newsletters, lists, templates, deliveries and a contact's opt-out can be saved on Doctrine DBAL 4. Their dates are `DateTimeImmutable` when read.
 - A scheduled newsletter is started only while it is still scheduled and due, and by one run of the dispatch command when two overlap.
 - A waiting chat accepted by two agents at the same moment goes to one of them. The other gets HTTP 409.
 - A ticket link can be removed only through one of the tickets it connects.

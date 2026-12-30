@@ -46,7 +46,7 @@ class Contact
     private array $metadata = [];
 
     /** Set when the contact one-click unsubscribes from marketing newsletters. */
-    #[ORM\Column(name: 'marketing_opt_out_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'marketing_opt_out_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $marketingOptOutAt = null;
 
     #[ORM\Column(type: Types::DATETIME_IMMUTABLE)]
@@ -153,7 +153,7 @@ class Contact
 
     public function setMarketingOptOutAt(?\DateTimeInterface $at): self
     {
-        $this->marketingOptOutAt = $at;
+        $this->marketingOptOutAt = $at ? \DateTimeImmutable::createFromInterface($at) : null;
 
         return $this;
     }

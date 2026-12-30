@@ -37,10 +37,10 @@ class NewsletterTemplate
     #[ORM\Column(name: 'created_by', type: UserIdType::NAME, nullable: true)]
     private int|string|null $createdBy = null;
 
-    #[ORM\Column(name: 'created_at', type: Types::DATETIME_MUTABLE)]
+    #[ORM\Column(name: 'created_at', type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeInterface $createdAt;
 
-    #[ORM\Column(name: 'updated_at', type: Types::DATETIME_MUTABLE)]
+    #[ORM\Column(name: 'updated_at', type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeInterface $updatedAt;
 
     public function __construct()

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-30
+
 ### Security
 
 - API tokens can only be given to staff. With roles and permissions on, a token is refused when its owner has permissions the admin creating it does not have. The same check applies when abilities are added to an existing token.

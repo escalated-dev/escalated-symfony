@@ -208,12 +208,16 @@ class NewsletterController extends NewsletterAdminController
     {
         $this->denyAccessUnlessGranted(NewsletterPermissions::MANAGE);
 
-        $entity = $this->findNewsletter($newsletter);
-        if ('draft' !== $entity->getStatus()) {
-            throw new UnprocessableEntityHttpException('Only drafts can be deleted');
-        }
-        $this->em->remove($entity);
-        $this->em->flush();
+        // Read locked: it may start sending while it is being deleted.
+        $this->em->getConnection()->transactional(function () use ($newsletter): void {
+            $entity = $this->em->find(Newsletter::class, $newsletter, LockMode::PESSIMISTIC_WRITE)
+                ?? throw $this->createNotFoundException('Newsletter not found.');
+            if ('draft' !== $entity->getStatus()) {
+                throw new UnprocessableEntityHttpException('Only drafts can be deleted');
+            }
+            $this->em->remove($entity);
+            $this->em->flush();
+        });
 
         return $this->redirectToRoute('escalated.admin.newsletters.index');
     }

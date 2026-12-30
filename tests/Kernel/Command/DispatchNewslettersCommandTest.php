@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Tests\Kernel\Command;
 
 use Doctrine\ORM\Decorator\EntityManagerDecorator;
 use Doctrine\ORM\Mapping\ClassMetadata;
+use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Command\DispatchNewslettersCommand;
 use Escalated\Symfony\Entity\Contact;
@@ -35,7 +36,7 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         $em = static::entityManager();
         $ids = [];
         foreach (['First', 'Second'] as $subject) {
-            $newsletter = (new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId(1)
+            $newsletter = (new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId($this->listId())
                 ->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour'));
             $em->persist($newsletter);
             $em->flush();
@@ -167,6 +168,57 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         self::assertEquals(['sent', 2], $db->fetchNumeric("SELECT status, summary_sent FROM {$table}"));
     }
 
+    public function testAMailThatCannotBeCountedIsNotSentAgain(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $this->deliveries('sending', ['jane@example.com']);
+        $failing = new class($em) extends EntityManagerDecorator {
+            public bool $fail = false;
+
+            public function createQueryBuilder(): QueryBuilder
+            {
+                if ($this->fail) {
+                    $this->fail = false;
+                    throw new \RuntimeException('Lock wait timeout exceeded');
+                }
+
+                return parent::createQueryBuilder();
+            }
+        };
+        $renderer = static::getContainer()->get(NewsletterRenderer::class);
+        \assert($renderer instanceof NewsletterRenderer);
+        $mailer = $this->createMock(MailerInterface::class);
+        $mailer->expects(self::once())->method('send')->willReturnCallback(static function () use ($failing): void {
+            $failing->fail = true;
+        });
+
+        (new NewsletterDispatcher($failing, $mailer, $renderer, true))->dispatchBatch();
+
+        self::assertFalse($failing->fail);
+        self::assertSame('sent', $em->getConnection()->fetchOne('SELECT status FROM '.$em->getClassMetadata(NewsletterDelivery::class)->getTableName()));
+    }
+
+    public function testADraftThatStartsSendingMeanwhileIsNotDeleted(): void
+    {
+        $client = static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $em->persist($admin = new TestUser('admin@example.com', ['ROLE_ESCALATED_ADMIN']));
+        $em->persist($newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setTargetListId($this->listId())->setStatus('draft'));
+        $em->flush();
+        $client->loginUser($admin);
+        // The entity manager still holds the draft.
+        $table = $em->getClassMetadata(Newsletter::class)->getTableName();
+        $em->getConnection()->update($table, ['status' => 'sending'], ['id' => $newsletter->getId()]);
+
+        $client->request('DELETE', '/support/admin/newsletters/'.$newsletter->getId());
+
+        self::assertSame(422, $client->getResponse()->getStatusCode());
+        $db = static::entityManager()->getConnection();
+        self::assertFalse($db->isTransactionActive());
+        self::assertSame('sending', $db->fetchOne("SELECT status FROM {$table}"));
+    }
+
     public function testAPausedNewsletterSendsNothing(): void
     {
         static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
@@ -178,11 +230,21 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         self::assertSame(1, static::entityManager()->getRepository(NewsletterDelivery::class)->count(['status' => 'pending']));
     }
 
+    /** PostgreSQL and MySQL refuse a newsletter whose list does not exist. */
+    private function listId(): int
+    {
+        $em = static::entityManager();
+        $em->persist($list = (new NewsletterList())->setName('Readers')->setKind('static'));
+        $em->flush();
+
+        return (int) $list->getId();
+    }
+
     /** @param list<string> $emails */
     private function deliveries(string $status, array $emails): void
     {
         $em = static::entityManager();
-        $em->persist($newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setBodyMarkdown('Hello')->setTargetListId(1)->setStatus($status));
+        $em->persist($newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setBodyMarkdown('Hello')->setTargetListId($this->listId())->setStatus($status));
         $em->flush();
         foreach ($emails as $email) {
             $em->persist($contact = (new Contact())->setEmail($email));
@@ -231,7 +293,7 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
         $em = static::entityManager();
         foreach (['Broken', 'Closes', 'Fine'] as $subject) {
-            $em->persist((new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId(1)
+            $em->persist((new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId($this->listId())
                 ->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour')));
         }
         $em->flush();
@@ -312,7 +374,7 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         $contact = (new Contact())->setEmail('jane@example.com')->setMarketingOptOutAt($at);
         $list = (new NewsletterList())->setName('Readers');
         $template = (new NewsletterTemplate())->setName('Plain');
-        $newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setTargetListId(1)
+        $newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setTargetListId($this->listId())
             ->setScheduledAt($at)->setSentAt($at);
         foreach ([$contact, $list, $template, $newsletter] as $entity) {
             $em->persist($entity);

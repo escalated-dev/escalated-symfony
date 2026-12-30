@@ -116,14 +116,6 @@ class NewsletterDispatcher
 
             $delivery->setStatus('sent')->setSentAt(new \DateTimeImmutable())->setClaimedAt(null);
             $this->em->flush();
-            // In the database: another run may be mailing this newsletter too.
-            $this->em->createQueryBuilder()
-                ->update(Newsletter::class, 'n')
-                ->set('n.summarySent', 'n.summarySent + 1')
-                ->where('n.id = :id')
-                ->setParameter('id', $newsletter->getId())
-                ->getQuery()
-                ->execute();
         } catch (\Throwable $e) {
             $this->logger->warning("Newsletter delivery {$delivery->getId()} failed: ".$e->getMessage());
             $attempts = $delivery->getAttemptCount() + 1;
@@ -138,6 +130,22 @@ class NewsletterDispatcher
                     ->setNextAttemptAt((new \DateTimeImmutable())->modify("+{$backoffMinutes} minutes"));
             }
             $this->em->flush();
+
+            return;
+        }
+
+        // Apart from the above: the mail is out, whether it is counted or not.
+        try {
+            // In the database: another run may be mailing this newsletter too.
+            $this->em->createQueryBuilder()
+                ->update(Newsletter::class, 'n')
+                ->set('n.summarySent', 'n.summarySent + 1')
+                ->where('n.id = :id')
+                ->setParameter('id', $newsletter->getId())
+                ->getQuery()
+                ->execute();
+        } catch (\Throwable $e) {
+            $this->logger->warning("Newsletter delivery {$delivery->getId()} was sent but not counted: ".$e->getMessage());
         }
     }
 

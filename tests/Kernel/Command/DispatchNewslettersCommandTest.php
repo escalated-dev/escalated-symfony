@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Command;
 
+use Doctrine\ORM\Decorator\EntityManagerDecorator;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Command\DispatchNewslettersCommand;
 use Escalated\Symfony\Entity\Contact;
@@ -16,9 +18,12 @@ use Escalated\Symfony\Service\Newsletter\BounceSuppressionStore;
 use Escalated\Symfony\Service\Newsletter\ContactSegmentResolver;
 use Escalated\Symfony\Service\Newsletter\NewsletterDispatcher;
 use Escalated\Symfony\Service\Newsletter\NewsletterPlanner;
+use Escalated\Symfony\Service\Newsletter\NewsletterRenderer;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
+use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Mailer\MailerInterface;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\RawMessage;
 
@@ -107,6 +112,98 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         $db->executeStatement("UPDATE {$table} SET next_attempt_at = ?", [date('Y-m-d H:i:s', time() - 1)]);
         $run();
         self::assertEquals(['pending', 2, null], $db->fetchNumeric("SELECT status, attempt_count, claimed_at FROM {$table}"));
+    }
+
+    public function testADeliveryAnotherRunClaimedIsNotMailedAgain(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $this->deliveries('sending', ['jane@example.com', 'joe@example.com']);
+        // The other run claims Jane's between this one's lookup and its claim,
+        // which is the third time the table's name is asked for.
+        $racing = new class($em) extends EntityManagerDecorator {
+            private int $asked = 0;
+
+            public function getClassMetadata(string $className): ClassMetadata
+            {
+                $metadata = parent::getClassMetadata($className);
+                if (NewsletterDelivery::class === $className && 3 === ++$this->asked) {
+                    $this->getConnection()->update($metadata->getTableName(), ['status' => 'queued'], ['email_at_send' => 'jane@example.com']);
+                }
+
+                return $metadata;
+            }
+        };
+        $renderer = static::getContainer()->get(NewsletterRenderer::class);
+        \assert($renderer instanceof NewsletterRenderer);
+        $to = [];
+        $mailer = $this->createMock(MailerInterface::class);
+        $mailer->method('send')->willReturnCallback(static function (Email $mail) use (&$to): void {
+            $to[] = $mail->getTo()[0]->getAddress();
+        });
+
+        (new NewsletterDispatcher($racing, $mailer, $renderer, true))->dispatchBatch();
+
+        self::assertSame(['joe@example.com'], $to);
+    }
+
+    public function testAPausedNewsletterSendsNothing(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $this->deliveries('paused', ['jane@example.com']);
+
+        (new CommandTester((new Application(static::$kernel))->find('escalated:newsletters:dispatch')))->execute([]);
+
+        self::assertSame([], self::getMailerMessages());
+        self::assertSame(1, static::entityManager()->getRepository(NewsletterDelivery::class)->count(['status' => 'pending']));
+    }
+
+    /** @param list<string> $emails */
+    private function deliveries(string $status, array $emails): void
+    {
+        $em = static::entityManager();
+        $em->persist($newsletter = (new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setBodyMarkdown('Hello')->setTargetListId(1)->setStatus($status));
+        $em->flush();
+        foreach ($emails as $email) {
+            $em->persist($contact = (new Contact())->setEmail($email));
+            $em->flush();
+            $em->persist((new NewsletterDelivery())->setNewsletterId((int) $newsletter->getId())->setContactId((int) $contact->getId())
+                ->setEmailAtSend($email)->setTrackingToken(bin2hex(random_bytes(20))));
+        }
+        $em->flush();
+        $em->clear();
+    }
+
+    public function testANewsletterSentAtOnceIsStoredWithItsDeliveries(): void
+    {
+        $client = static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $em->persist($admin = new TestUser('admin@example.com', ['ROLE_ESCALATED_ADMIN']));
+        $em->persist($list = (new NewsletterList())->setName('Readers')->setKind('static'));
+        $em->flush();
+        $client->loginUser($admin);
+        $planned = null;
+        $planner = $this->createMock(NewsletterPlanner::class);
+        $planner->method('plan')->willReturnCallback(static function () use (&$planned, $em): void {
+            $planned = $em->getConnection()->isTransactionActive();
+        });
+        static::getContainer()->set(NewsletterPlanner::class, $planner);
+
+        $previous = $_ENV['MAILER_DSN'] ?? null;
+        $_ENV['MAILER_DSN'] = 'smtp://localhost';
+        try {
+            $client->request('POST', '/support/admin/newsletters', [
+                'subject' => 'News', 'from_email' => 'news@example.com', 'target_list_id' => $list->getId(), 'status' => 'sending', 'body_markdown' => 'Hello',
+            ]);
+        } finally {
+            unset($_ENV['MAILER_DSN']);
+            if (null !== $previous) {
+                $_ENV['MAILER_DSN'] = $previous;
+            }
+        }
+
+        self::assertSame(302, $client->getResponse()->getStatusCode(), (string) $client->getResponse()->getContent());
+        self::assertTrue($planned);
     }
 
     public function testANewsletterThatCannotBePlannedDoesNotStopTheOthers(): void

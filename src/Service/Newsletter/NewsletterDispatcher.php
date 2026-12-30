@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service\Newsletter;
 
-use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
@@ -42,28 +41,24 @@ class NewsletterDispatcher
         $this->reclaimStuckRows();
 
         $conn = $this->em->getConnection();
-        $conn->beginTransaction();
-        try {
-            $ids = array_map('intval', $conn->fetchFirstColumn(
-                'SELECT id FROM '.$this->deliveriesTable()
-                .' WHERE status = :s AND (next_attempt_at IS NULL OR next_attempt_at <= :now)'
-                .' ORDER BY id ASC LIMIT '.$this->batchSize,
-                ['s' => 'pending', 'now' => (new \DateTimeImmutable())->format('Y-m-d H:i:s')],
-            ));
-            if ($ids) {
-                $conn->executeStatement(
-                    'UPDATE '.$this->deliveriesTable().' SET status = :ns, claimed_at = :ts WHERE id IN (:ids)',
-                    ['ns' => 'queued', 'ts' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'), 'ids' => $ids],
-                    ['ids' => ArrayParameterType::INTEGER],
-                );
-            }
-            $conn->commit();
-        } catch (\Throwable $e) {
-            $conn->rollBack();
-            throw $e;
-        }
+        // Only while its newsletter is being sent, so not once it is paused.
+        $due = 'status = :pending AND (next_attempt_at IS NULL OR next_attempt_at <= :now)'
+            .' AND newsletter_id IN (SELECT n.id FROM '.$this->em->getClassMetadata(Newsletter::class)->getTableName().' n WHERE n.status = :sending)';
+        $now = static fn (): string => (new \DateTimeImmutable())->format('Y-m-d H:i:s');
+        $ids = array_map('intval', $conn->fetchFirstColumn(
+            'SELECT id FROM '.$this->deliveriesTable().' WHERE '.$due.' ORDER BY id ASC LIMIT '.$this->batchSize,
+            ['pending' => 'pending', 'sending' => 'sending', 'now' => $now()],
+        ));
 
         foreach ($ids as $id) {
+            // Mailed only by the run that claims it, when runs overlap.
+            $claimed = $conn->executeStatement(
+                'UPDATE '.$this->deliveriesTable().' SET status = :queued, claimed_at = :claimed WHERE id = :id AND '.$due,
+                ['queued' => 'queued', 'claimed' => $now(), 'id' => $id, 'pending' => 'pending', 'sending' => 'sending', 'now' => $now()],
+            );
+            if (1 !== (int) $claimed) {
+                continue;
+            }
             $d = $this->em->find(NewsletterDelivery::class, $id);
             if ($d) {
                 // One planned in this run is still in memory as it was before the

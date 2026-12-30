@@ -23,6 +23,7 @@
 - Newsletters are sent on Doctrine DBAL 4. The dispatch command failed as soon as there was a delivery to send.
 - Sending newsletters, setting the default email channel, listing skills and reading the audit log work with a `table_prefix` other than `escalated_`.
 - A newsletter mail that fails in the run that started the newsletter is tried again after 1 minute, not 10.
+- Overlapping runs of the dispatch command mail each delivery once, and a paused newsletter sends nothing.
 - A scheduled newsletter is started only while it is still scheduled and due, and by one run of the dispatch command when two overlap.
 - A newsletter that cannot be planned no longer stops `escalated:newsletters:dispatch`: the others are sent, and the command exits with an error.
 - Merging a ticket moves the attachments of its replies too. The chat widget does not list the attachments of internal notes.
@@ -34,7 +35,7 @@
 - If you use SAML and your firewall or access rules list the SSO paths one by one, make `GET {route_prefix}/sso/complete` public as well, under the same firewall as the other SSO routes.
 - If your identity provider leaves `InResponseTo` out of the assertion, have it sign the whole response.
 - A custom attachment storage must implement `RemovableAttachmentStorageInterface` for the purge to delete its files. Otherwise the files stay and the command says how many.
-- `LocalFileAttachmentStorage` with a relative root now stores full paths. Files stored under a relative path before are left by the purge, which says how many.
+- `LocalFileAttachmentStorage` with a relative root, or one with `..` in it, now stores full paths. Files stored under such a path before are left by the purge, which says how many.
 - API tokens that already belong to someone who is not staff are not removed. Review them under Admin > API tokens.
 - Automations, workflows and escalation rules still assign to the user they name, so check that it is a member of staff.
 

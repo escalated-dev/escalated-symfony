@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\ParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\AuditLog;
 
@@ -59,7 +60,9 @@ class AuditLogService
     {
         return $this->em->getConnection()->fetchAllAssociative(
             'SELECT * FROM '.$this->em->getClassMetadata(AuditLog::class)->getTableName().' WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC LIMIT ?',
-            [$entityType, $entityId, $limit]
+            [$entityType, $entityId, $limit],
+            // MySQL refuses a LIMIT bound as text.
+            [ParameterType::STRING, ParameterType::STRING, ParameterType::INTEGER],
         );
     }
 
@@ -67,7 +70,9 @@ class AuditLogService
     {
         return $this->em->getConnection()->fetchAllAssociative(
             'SELECT * FROM '.$this->em->getClassMetadata(AuditLog::class)->getTableName().' WHERE performer_type = ? AND performer_id = ? ORDER BY created_at DESC LIMIT ?',
-            [$performerType, $performerId, $limit]
+            [$performerType, $performerId, $limit],
+            // MySQL refuses a LIMIT bound as text.
+            [ParameterType::STRING, ParameterType::STRING, ParameterType::INTEGER],
         );
     }
 

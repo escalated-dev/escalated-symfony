@@ -80,12 +80,16 @@ class NewsletterController extends NewsletterAdminController
 
         $newsletter = $this->applyNewsletterData(new Newsletter(), $data)
             ->setCreatedBy($this->userPrimaryKey($this->em));
-        $this->em->persist($newsletter);
-        $this->em->flush();
+        // Together, so the dispatch command never finds it without deliveries
+        // and takes it for sent.
+        $this->em->getConnection()->transactional(function () use ($newsletter, $data): void {
+            $this->em->persist($newsletter);
+            $this->em->flush();
 
-        if ('sending' === $data['status']) {
-            $this->planner->plan($newsletter);
-        }
+            if ('sending' === $data['status']) {
+                $this->planner->plan($newsletter);
+            }
+        });
 
         return $this->redirectToRoute('escalated.admin.newsletters.show', ['newsletter' => $newsletter->getId()]);
     }

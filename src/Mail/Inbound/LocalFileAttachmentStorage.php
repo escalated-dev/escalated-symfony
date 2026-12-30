@@ -17,15 +17,19 @@ namespace Escalated\Symfony\Mail\Inbound;
  */
 final class LocalFileAttachmentStorage implements AttachmentStorageInterface
 {
-    public function __construct(
-        private readonly string $root,
-    ) {
+    private readonly string $root;
+
+    public function __construct(string $root)
+    {
         if ('' === trim($root)) {
             throw new \InvalidArgumentException('Local file storage root is required.');
         }
         if (!is_dir($root) && !mkdir($root, 0o755, true) && !is_dir($root)) {
             throw new \RuntimeException("Cannot create storage root: {$root}");
         }
+        // In full, so the purge knows the files wherever it runs. A full root
+        // is kept as configured, as it may go through a symlink.
+        $this->root = self::isFull($root) ? $root : (realpath($root) ?: $root);
     }
 
     public function name(): string
@@ -41,10 +45,7 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
         $micros = (int) (((float) $usec) * 1_000_000);
         $prefix = gmdate('YmdHis', (int) $sec).'-'.str_pad((string) $micros, 6, '0', STR_PAD_LEFT);
         $storedName = "{$prefix}-{$filename}";
-        // In full, so the purge knows the file wherever it runs. An absolute
-        // root is kept as configured, as it may go through a symlink.
-        $root = self::isAbsolute($this->root) ? $this->root : (realpath($this->root) ?: $this->root);
-        $fullPath = rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.$storedName;
+        $fullPath = rtrim($this->root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.$storedName;
 
         if (false === file_put_contents($fullPath, $content)) {
             throw new \RuntimeException("Cannot write file: {$fullPath}");
@@ -64,13 +65,14 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
 
         return 1 === preg_match('/\A\d{14}-\d{6}-[^\/\\\\]+\z/', $storedName)
             && str_ends_with($path, $storedName)
-            && self::isAbsolute($path)
-            && 1 === preg_match('/[\/\\\\]\z/', $directory)
-            && 1 !== preg_match('/(?:\A|[\/\\\\])\.\.(?:[\/\\\\]|\z)/', $directory);
+            && self::isFull($path)
+            && 1 === preg_match('/[\/\\\\]\z/', $directory);
     }
 
-    private static function isAbsolute(string $path): bool
+    /** Whether the path is absolute and has no parent segments. */
+    private static function isFull(string $path): bool
     {
-        return 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path);
+        return 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path)
+            && 1 !== preg_match('/[\/\\\\]\.\.(?:[\/\\\\]|\z)/', $path);
     }
 }

@@ -230,6 +230,53 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
         }
     }
 
+    public function testAnAttachmentOfAMovedReplyIsKeptWhenBothTicketsGoAndItsFileCannotBeDeleted(): void
+    {
+        $em = self::entityManager();
+        $source = $this->ticket(Ticket::STATUS_CLOSED, null);
+        $target = $this->ticket(Ticket::STATUS_CLOSED, null);
+        $source->setDeletedAt(new \DateTimeImmutable('-31 days'));
+        $target->setDeletedAt(new \DateTimeImmutable('-31 days'));
+        $em->persist($reply = (new Reply())->setTicket($target)->setBody('Moved'));
+        $em->persist((new Attachment())->setTicket($source)->setReply($reply)->setOriginalFilename('a.txt')->setStoredFilename('a.txt')->setPath('a'));
+        $em->flush();
+        $remover = $this->createMock(AttachmentRemover::class);
+        $remover->method('remove')->willReturnCallback(static fn (array $ids): array => array_fill_keys($ids, AttachmentRemover::FAILED));
+
+        $this->retention($remover)->purge();
+
+        $em->clear();
+        self::assertNull($em->find(Ticket::class, $source->getId()));
+        $left = $em->getRepository(Attachment::class)->findAll();
+        self::assertCount(1, $left);
+        self::assertSame($target->getId(), $left[0]->getTicket()?->getId());
+    }
+
+    public function testExpiredAttachmentsAreDeletedInBatches(): void
+    {
+        $this->set('retention_attachments', '1_year');
+        $ticket = $this->ticket(Ticket::STATUS_OPEN, null);
+        $em = self::entityManager();
+        for ($i = 0; $i < 501; ++$i) {
+            $em->persist((new Attachment())->setTicket($ticket)->setOriginalFilename('a.txt')->setStoredFilename('a.txt')->setPath('a'));
+        }
+        $em->flush();
+        $em->createQuery('UPDATE '.Attachment::class.' a SET a.createdAt = :d')->setParameter('d', new \DateTimeImmutable('-400 days'))->execute();
+        $batches = [];
+        $remover = $this->createMock(AttachmentRemover::class);
+        // All but one fail, so stay in the table.
+        $remover->method('remove')->willReturnCallback(static function (array $ids) use (&$batches): array {
+            $batches[] = \count($ids);
+
+            return [$ids[0] => 1 === \count($ids) ? AttachmentRemover::DELETED : AttachmentRemover::FAILED] + array_fill_keys($ids, AttachmentRemover::FAILED);
+        });
+
+        $result = $this->retention($remover)->purge();
+
+        self::assertSame([500, 1], $batches);
+        self::assertSame([1, 500], [$result['attachments'], $result['files_failed']]);
+    }
+
     public function testAttachmentsWithoutAFileAreNotLookedUp(): void
     {
         $ticket = $this->ticket(Ticket::STATUS_OPEN, null);
@@ -359,6 +406,14 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
     {
         $exitCode = $this->console->run(['command' => 'escalated:purge-expired'] + $options, ['interactive' => false]);
         self::assertSame(0, $exitCode, $this->console->getDisplay());
+    }
+
+    private function retention(AttachmentRemover $remover): DataRetentionService
+    {
+        $settings = self::getContainer()->get(SettingsService::class);
+        \assert($settings instanceof SettingsService);
+
+        return new DataRetentionService(self::entityManager(), $settings, $remover);
     }
 
     private function set(string $key, string $value): void

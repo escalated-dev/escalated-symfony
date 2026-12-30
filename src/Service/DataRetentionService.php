@@ -141,8 +141,12 @@ class DataRetentionService
             $expired = $this->olderThan(Attachment::class, $cutoff);
             $result['attachments'] = $this->count($expired);
             if (!$dryRun && $result['attachments'] > 0) {
-                $ids = array_map('intval', $expired->select('r.id')->getQuery()->getSingleColumnResult());
-                $result['attachments'] -= \count($this->removeAttachments($ids, $result));
+                $batch = $expired->select('r.id')->andWhere('r.id > :last')->orderBy('r.id')->setMaxResults(500);
+                $last = 0;
+                while ([] !== $ids = array_map('intval', $batch->setParameter('last', $last)->getQuery()->getSingleColumnResult())) {
+                    $result['attachments'] -= \count($this->removeAttachments($ids, $result));
+                    $last = max($ids);
+                }
             }
         }
 
@@ -279,11 +283,13 @@ class DataRetentionService
             $owner = (int) ($row['replyTicket'] ?? $row['ticket']);
             if (\in_array($owner, $ids, true)) {
                 $owners[(int) $row['id']] = $owner;
-            } else {
+            }
+            if (null !== $row['ticket'] && $owner !== (int) $row['ticket']) {
                 $moved[$owner][] = (int) $row['id'];
             }
         }
-        // Deleting the old ticket would take these rows along.
+        // Deleting the old ticket would take these rows along, also when the
+        // reply's ticket stays because a file could not be deleted.
         foreach ($moved as $owner => $attachments) {
             $this->em->createQueryBuilder()
                 ->update(Attachment::class, 'a')

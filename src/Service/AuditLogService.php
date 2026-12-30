@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\ParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\AuditLog;
 
@@ -58,16 +59,20 @@ class AuditLogService
     public function getLogsForEntity(string $entityType, int $entityId, int $limit = 50): array
     {
         return $this->em->getConnection()->fetchAllAssociative(
-            'SELECT * FROM escalated_audit_logs WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC LIMIT ?',
-            [$entityType, $entityId, $limit]
+            'SELECT * FROM '.$this->em->getClassMetadata(AuditLog::class)->getTableName().' WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC LIMIT ?',
+            [$entityType, $entityId, $limit],
+            // MySQL refuses a LIMIT bound as text.
+            [ParameterType::STRING, ParameterType::STRING, ParameterType::INTEGER],
         );
     }
 
     public function getLogsByPerformer(string $performerType, int $performerId, int $limit = 50): array
     {
         return $this->em->getConnection()->fetchAllAssociative(
-            'SELECT * FROM escalated_audit_logs WHERE performer_type = ? AND performer_id = ? ORDER BY created_at DESC LIMIT ?',
-            [$performerType, $performerId, $limit]
+            'SELECT * FROM '.$this->em->getClassMetadata(AuditLog::class)->getTableName().' WHERE performer_type = ? AND performer_id = ? ORDER BY created_at DESC LIMIT ?',
+            [$performerType, $performerId, $limit],
+            // MySQL refuses a LIMIT bound as text.
+            [ParameterType::STRING, ParameterType::STRING, ParameterType::INTEGER],
         );
     }
 

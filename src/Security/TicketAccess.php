@@ -215,17 +215,23 @@ final class TicketAccess implements ResetInterface
 
     public function canAssign(Ticket $ticket, int|string $id): bool
     {
-        if (!$this->restricted()) {
-            return true;
-        }
-        $user = $this->loadUser($id);
-        if (null === $user || (string) $this->keys->resolve($user) !== (string) $id) {
+        $id = UserKeyResolver::normalize($id);
+        if (null === $id || !UserKeyResolver::isPossible($id)) {
             return false;
         }
-        if (in_array('ROLE_ESCALATED_ADMIN', $user->getRoles(), true)) {
+        // Only staff, whatever the visibility.
+        $agent = null !== $this->em->getRepository(AgentProfile::class)->findOneBy(['userId' => $id]);
+        if ($agent && !$this->restricted()) {
             return true;
         }
-        if (null === $this->em->getRepository(AgentProfile::class)->findOneBy(['userId' => $id])) {
+        $user = $this->findUser($id);
+        if (null === $user) {
+            return false;
+        }
+        if (EnsureAdminVoter::hasAdminRole($user)) {
+            return true;
+        }
+        if (!$agent || !$this->restricted()) {
             return false;
         }
         if ('department' === $this->visibility) {

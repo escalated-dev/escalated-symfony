@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Escalated\Symfony\Mail\HtmlSanitizer;
 use Escalated\Symfony\Mail\SenderAuthentication;
 
 /**
@@ -80,7 +81,8 @@ final class InboundMessage
     }
 
     /**
-     * Best body content — plain text preferred, HTML fallback.
+     * Best body content — plain text preferred, HTML fallback, reduced to
+     * ordinary formatting.
      */
     public function body(): string
     {
@@ -88,6 +90,6 @@ final class InboundMessage
             return $this->bodyText;
         }
 
-        return $this->bodyHtml ?? '';
+        return HtmlSanitizer::sanitize($this->bodyHtml ?? '');
     }
 }

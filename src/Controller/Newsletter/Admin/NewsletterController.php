@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Controller\Newsletter\Admin;
 
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
@@ -79,12 +80,16 @@ class NewsletterController extends NewsletterAdminController
 
         $newsletter = $this->applyNewsletterData(new Newsletter(), $data)
             ->setCreatedBy($this->userPrimaryKey($this->em));
-        $this->em->persist($newsletter);
-        $this->em->flush();
+        // Together, so the dispatch command never finds it without deliveries
+        // and takes it for sent.
+        $this->em->getConnection()->transactional(function () use ($newsletter, $data): void {
+            $this->em->persist($newsletter);
+            $this->em->flush();
 
-        if ('sending' === $data['status']) {
-            $this->planner->plan($newsletter);
-        }
+            if ('sending' === $data['status']) {
+                $this->planner->plan($newsletter);
+            }
+        });
 
         return $this->redirectToRoute('escalated.admin.newsletters.show', ['newsletter' => $newsletter->getId()]);
     }
@@ -108,7 +113,7 @@ class NewsletterController extends NewsletterAdminController
             ->setEmailAtSend('preview@example.test')
             ->setTrackingToken('preview');
 
-        return new JsonResponse(['html' => $this->newsletterRenderer->render($delivery, $newsletter, $contact)]);
+        return new JsonResponse(['html' => $this->newsletterRenderer->render($delivery, $newsletter, $contact, directLinks: true)]);
     }
 
     #[Route('/test', name: 'testSend', methods: ['POST'])]
@@ -130,7 +135,7 @@ class NewsletterController extends NewsletterAdminController
             ->setTrackingToken(bin2hex(random_bytes(20)))
             ->setIsTest(true);
 
-        $this->newsletterRenderer->render($delivery, $newsletter, $contact);
+        $this->newsletterRenderer->render($delivery, $newsletter, $contact, directLinks: true);
 
         return new JsonResponse(['ok' => true]);
     }
@@ -162,9 +167,7 @@ class NewsletterController extends NewsletterAdminController
         $this->denyAccessUnlessGranted(NewsletterPermissions::MANAGE);
 
         $entity = $this->findNewsletter($newsletter);
-        if (!in_array($entity->getStatus(), ['draft', 'scheduled'], true)) {
-            throw new UnprocessableEntityHttpException('Only drafts and scheduled newsletters can be edited');
-        }
+        $this->requireEditable($entity);
 
         return $this->renderer->render('Escalated/Admin/Newsletters/Edit', array_merge(
             $this->composeProps(),
@@ -177,17 +180,27 @@ class NewsletterController extends NewsletterAdminController
     {
         $this->denyAccessUnlessGranted(NewsletterPermissions::MANAGE);
 
-        $entity = $this->findNewsletter($newsletter);
+        $this->requireEditable($this->findNewsletter($newsletter));
         $data = $this->validateForm($this->payload($request));
-        $this->guardSendStatus($data['status']);
-        $this->applyNewsletterData($entity, $data)->touch();
-        $this->em->flush();
 
-        if ('sending' === $data['status']) {
-            $this->planner->plan($entity);
-        }
+        // Checked again on the locked row: it may have been scheduled or
+        // started sending since it was loaded.
+        $this->em->getConnection()->transactional(function () use ($newsletter, $data): void {
+            $entity = $this->em->find(Newsletter::class, $newsletter, LockMode::PESSIMISTIC_WRITE)
+                ?? throw $this->createNotFoundException('Newsletter not found.');
+            $this->requireEditable($entity);
+            // A scheduled newsletter goes out as it stands, so changing one is
+            // as good as sending it.
+            $this->guardSendStatus('draft' === $entity->getStatus() ? $data['status'] : 'scheduled');
+            $this->applyNewsletterData($entity, $data)->touch();
+            $this->em->flush();
 
-        return $this->redirectToRoute('escalated.admin.newsletters.show', ['newsletter' => $entity->getId()]);
+            if ('sending' === $data['status']) {
+                $this->planner->plan($entity);
+            }
+        });
+
+        return $this->redirectToRoute('escalated.admin.newsletters.show', ['newsletter' => $newsletter]);
     }
 
     #[Route('/{newsletter}', name: 'destroy', requirements: ['newsletter' => '\d+'], priority: -10, methods: ['DELETE'])]
@@ -195,12 +208,16 @@ class NewsletterController extends NewsletterAdminController
     {
         $this->denyAccessUnlessGranted(NewsletterPermissions::MANAGE);
 
-        $entity = $this->findNewsletter($newsletter);
-        if ('draft' !== $entity->getStatus()) {
-            throw new UnprocessableEntityHttpException('Only drafts can be deleted');
-        }
-        $this->em->remove($entity);
-        $this->em->flush();
+        // Read locked: it may start sending while it is being deleted.
+        $this->em->getConnection()->transactional(function () use ($newsletter): void {
+            $entity = $this->em->find(Newsletter::class, $newsletter, LockMode::PESSIMISTIC_WRITE)
+                ?? throw $this->createNotFoundException('Newsletter not found.');
+            if ('draft' !== $entity->getStatus()) {
+                throw new UnprocessableEntityHttpException('Only drafts can be deleted');
+            }
+            $this->em->remove($entity);
+            $this->em->flush();
+        });
 
         return $this->redirectToRoute('escalated.admin.newsletters.index');
     }
@@ -328,6 +345,13 @@ class NewsletterController extends NewsletterAdminController
     {
         if (in_array($status, ['scheduled', 'sending'], true)) {
             $this->denyAccessUnlessGranted(NewsletterPermissions::SEND);
+        }
+    }
+
+    private function requireEditable(Newsletter $newsletter): void
+    {
+        if (!in_array($newsletter->getStatus(), ['draft', 'scheduled'], true)) {
+            throw new UnprocessableEntityHttpException('Only drafts and scheduled newsletters can be edited');
         }
     }
 

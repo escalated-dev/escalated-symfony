@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Escalated\Symfony\Mail\AddressParser;
 use Escalated\Symfony\Mail\SenderAuthentication;
 use Psr\Log\LoggerInterface;
 
@@ -95,8 +96,8 @@ final class SESInboundParser implements InboundEmailParser
         $mail = is_array($notification['mail'] ?? null) ? $notification['mail'] : [];
         $common = is_array($mail['commonHeaders'] ?? null) ? $mail['commonHeaders'] : [];
 
-        [$fromEmail, $fromName] = self::parseFirstAddressList($common['from'] ?? null);
-        [$toEmail] = self::parseFirstAddressList($common['to'] ?? null);
+        ['email' => $fromEmail, 'name' => $fromName] = self::sender($mail, $common);
+        $toEmail = AddressParser::firstEmail(self::addressList($common['to'] ?? null));
 
         $subject = (string) ($common['subject'] ?? '');
         $headers = self::extractHeaders($mail);
@@ -137,7 +138,7 @@ final class SESInboundParser implements InboundEmailParser
 
         return new InboundMessage(
             fromEmail: $fromEmail,
-            fromName: $fromName,
+            fromName: self::blankToNull($fromName),
             toEmail: $toEmail,
             subject: $subject,
             bodyText: $bodyText,
@@ -175,31 +176,38 @@ final class SESInboundParser implements InboundEmailParser
     }
 
     /**
-     * SES's {@code commonHeaders.from} / {@code .to} are arrays of
-     * RFC 5322 strings. Returns the first usable entry's
-     * {@code [email, display_name|null]}.
+     * The one mailbox in the From header. SES also passes the header as it
+     * was received, which is what its DMARC verdict covers: when that is
+     * present it must be a single header naming the same address, or the
+     * message has no identified sender.
      *
-     * @return array{0: string, 1: ?string}
+     * @param array<string, mixed> $mail
+     * @param array<string, mixed> $common
+     *
+     * @return array{email: string, name: string}
      */
-    private static function parseFirstAddressList(mixed $list): array
+    private static function sender(array $mail, array $common): array
     {
-        if (!is_array($list) || [] === $list) {
-            return ['', null];
-        }
-        foreach ($list as $entry) {
-            if (!is_string($entry) || '' === trim($entry)) {
-                continue;
-            }
-            $trimmed = trim($entry);
-            if (1 === preg_match('/^\s*"?([^<"]*?)"?\s*<([^>]+)>\s*$/', $trimmed, $m)) {
-                return [trim($m[2]), self::blankToNull(trim($m[1]))];
-            }
+        $listed = self::addressList($common['from'] ?? null);
+        $sender = AddressParser::sender($listed);
 
-            // Bare address.
-            return [$trimmed, null];
+        $received = [];
+        foreach (is_array($mail['headers'] ?? null) ? $mail['headers'] : [] as $header) {
+            if (is_array($header) && is_string($header['name'] ?? null) && 0 === strcasecmp(trim($header['name']), 'From')) {
+                $received[] = AddressParser::sender(is_string($header['value'] ?? null) ? $header['value'] : '')['email'];
+            }
         }
 
-        return ['', null];
+        if ([] === $received || (1 === count($received) && 0 === strcasecmp($received[0], $sender['email']))) {
+            return $sender;
+        }
+
+        return ['email' => '', 'name' => mb_substr($listed, 0, 255)];
+    }
+
+    private static function addressList(mixed $list): string
+    {
+        return implode(', ', array_filter((array) $list, static fn (mixed $entry): bool => is_string($entry) && '' !== trim($entry)));
     }
 
     /**

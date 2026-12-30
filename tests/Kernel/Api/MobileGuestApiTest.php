@@ -104,6 +104,13 @@ final class MobileGuestApiTest extends EscalatedWebTestCase
         foreach (['name', 'email', 'subject', 'description', 'priority', 'department_id', 'verification_id'] as $field) {
             self::assertArrayHasKey($field, $body['errors'], $field);
         }
+
+        // A department customers are not offered.
+        $closed = (new Department())->setName('Closed')->setSlug('closed')->setIsActive(false);
+        static::entityManager()->persist($closed);
+        static::entityManager()->flush();
+        $body = $this->api($client, 'POST', '/tickets', ['department_id' => $closed->getId()]);
+        self::assertArrayHasKey('department_id', $body['errors']);
     }
 
     public function testVerifiedCreateReturnsTheMobileTicketAndTheCodeIsSpent(): void

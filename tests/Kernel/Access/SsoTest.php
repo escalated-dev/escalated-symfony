@@ -62,7 +62,7 @@ final class SsoTest extends EscalatedWebTestCase
         self::assertResponseStatusCodeSame(404);
 
         $this->client->getCookieJar()->clear();
-        foreach ([['GET', '/support/sso/login'], ['GET', '/support/sso/saml/metadata'], ['POST', '/support/sso/saml/acs'], ['GET', '/support/sso/oauth/callback'], ['GET', '/support/sso/jwt/callback?jwt='.$this->jwt()], ['POST', '/support/sso/jwt/callback']] as [$method, $uri]) {
+        foreach ([['GET', '/support/sso/login'], ['GET', '/support/sso/saml/metadata'], ['POST', '/support/sso/saml/acs'], ['GET', '/support/sso/complete'], ['GET', '/support/sso/oauth/callback'], ['GET', '/support/sso/jwt/callback?jwt='.$this->jwt()], ['POST', '/support/sso/jwt/callback']] as [$method, $uri]) {
             $this->client->request($method, $uri);
             self::assertResponseStatusCodeSame(404, $method.' '.$uri);
         }
@@ -199,11 +199,110 @@ final class SsoTest extends EscalatedWebTestCase
             'in_response_to' => $id,
             'attributes' => ['email' => 'Person@Example.com'],
         ]));
+        $this->client->request('GET', $this->samlLink());
         self::assertResponseRedirects(self::DASHBOARD);
         $this->assertSignedInAs($this->person);
 
         $this->client->request('GET', self::DASHBOARD);
         self::assertResponseIsSuccessful('the sign-in lasts for the session');
+    }
+
+    public function testASamlSignInIsFinishedOnlyInTheBrowserThatStartedItOnce(): void
+    {
+        $this->boot();
+        $idp = $this->samlOn();
+        $this->samlPost($idp->response(self::ACS, self::METADATA, ['in_response_to' => $this->samlStart()]));
+        $link = $this->samlLink();
+        $jar = $this->client->getCookieJar();
+        $browser = $jar->all();
+        self::assertCount(1, $browser, 'one cookie notes the started sign-in');
+        self::assertSame('lax', $browser[0]->getSameSite());
+        self::assertTrue($browser[0]->isHttpOnly());
+
+        // Another browser, also with a sign-in of its own under way.
+        $jar->clear();
+        $this->client->request('GET', $link);
+        self::assertResponseStatusCodeSame(403);
+        $this->samlStart();
+        $this->client->request('GET', $link);
+        self::assertResponseStatusCodeSame(403);
+        $this->assertSignedOut();
+
+        $jar->clear();
+        $jar->set($browser[0]);
+        $this->client->request('GET', $link);
+        self::assertResponseRedirects(self::DASHBOARD);
+        $this->assertSignedInAs($this->person);
+        self::assertNull($jar->get($browser[0]->getName()), 'the cookie is gone');
+
+        // The same cookie again, as from a request sent at the same moment.
+        $jar->clear();
+        $jar->set($browser[0]);
+        $this->client->request('GET', $link);
+        self::assertResponseStatusCodeSame(403);
+        $this->assertSignedOut();
+    }
+
+    public function testTheIdpPostLeavesTheSessionOfTheBrowserAlone(): void
+    {
+        $this->boot();
+        $idp = $this->samlOn();
+
+        $this->samlPost($idp->response(self::ACS, self::METADATA, ['in_response_to' => $this->samlStart()]));
+        $this->samlLink();
+        self::assertSame([], $this->client->getResponse()->headers->getCookies());
+    }
+
+    public function testALinkThatWasNotSealedHereIsRefused(): void
+    {
+        $this->boot();
+        $this->samlOn();
+        foreach (['', '?token=x', '?token[]=x'] as $query) {
+            $this->client->request('GET', '/support/sso/complete'.$query);
+            self::assertResponseStatusCodeSame(403, $query);
+        }
+
+        $this->jwtOn();
+        $this->client->request('GET', '/support/sso/complete?token=x');
+        self::assertResponseStatusCodeSame(404);
+    }
+
+    public function testAnAnswerToARequestIsNotTakenForAnIdpInitiatedOne(): void
+    {
+        $this->boot(['access' => ['sso' => true], 'sso' => ['allow_idp_initiated' => true]]);
+        $idp = $this->samlOn();
+        $xml = $idp->response(self::ACS, self::METADATA, ['in_response_to' => $this->samlStart()]);
+        // The outer Response is not signed; the assertion still names the request.
+        $stripped = (string) preg_replace('/(<samlp:Response[^>]*) InResponseTo="[^"]+"/', '$1', $xml, 1, $count);
+        self::assertSame(1, $count);
+
+        $this->samlPost($stripped);
+        self::assertResponseStatusCodeSame(403);
+        $this->assertSignedOut();
+    }
+
+    public function testTheAssertionNamesTheRequestUnlessTheWholeResponseIsSigned(): void
+    {
+        $this->boot();
+        $idp = $this->samlOn();
+
+        $this->samlPost($idp->response(self::ACS, self::METADATA, ['in_response_to' => $this->samlStart(), 'assertion_names_request' => false]));
+        self::assertResponseStatusCodeSame(403);
+
+        $this->samlPost($idp->response(self::ACS, self::METADATA, ['in_response_to' => $this->samlStart(), 'assertion_names_request' => false, 'sign_response' => true]));
+        $this->client->request('GET', $this->samlLink());
+        self::assertResponseRedirects(self::DASHBOARD);
+    }
+
+    public function testABrowserKeepsAtMostFiveStartedSignIns(): void
+    {
+        $this->boot();
+        $this->samlOn();
+        for ($i = 0; $i < 8; ++$i) {
+            $this->samlStart();
+        }
+
+        self::assertCount(5, $this->client->getCookieJar()->all());
     }
 
     public function testSpMetadataIsPublished(): void
@@ -323,6 +422,7 @@ final class SsoTest extends EscalatedWebTestCase
         $id = $this->samlStart();
 
         $this->samlPost($idp->response(self::ACS, self::METADATA, ['in_response_to' => $id]));
+        $this->client->request('GET', $this->samlLink());
         self::assertResponseRedirects(self::DASHBOARD);
         $this->client->getCookieJar()->clear();
 
@@ -677,6 +777,17 @@ final class SsoTest extends EscalatedWebTestCase
         self::assertSame(1, preg_match('/ID="([^"]+)"/', $xml, $m));
 
         return $m[1];
+    }
+
+    /** The link the ACS sends the browser to, where nobody is signed in yet. */
+    private function samlLink(): string
+    {
+        self::assertResponseStatusCodeSame(303);
+        $location = (string) $this->client->getResponse()->headers->get('Location');
+        self::assertStringStartsWith('/support/sso/complete?token=', $location);
+        $this->assertSignedOut();
+
+        return $location;
     }
 
     private function samlPost(string $xml): void

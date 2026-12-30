@@ -10,9 +10,14 @@ use Escalated\Symfony\Entity\Reply;
 use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Repository\TicketStatusRepository;
+use Escalated\Symfony\Security\RoutePermissions;
+use Escalated\Symfony\Security\TicketAccess;
 use Escalated\Symfony\Security\UserKeyResolver;
+use Escalated\Symfony\Security\UserPermissions;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Symfony\Component\Security\Core\Exception\AccessDeniedException;
+use Symfony\Component\Security\Core\User\UserInterface;
 
 /**
  * MacroService — agent-applied, manual one-click action bundles.
@@ -30,6 +35,8 @@ class MacroService
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly LoggerInterface $logger = new NullLogger(),
+        private readonly ?UserPermissions $permissions = null,
+        private readonly ?TicketAccess $access = null,
     ) {
     }
 
@@ -95,6 +102,38 @@ class MacroService
     {
         $this->em->remove($macro);
         $this->em->flush();
+    }
+
+    /**
+     * Whether the user may do everything the macro does, checked before any
+     * of it is done.
+     *
+     * @throws AccessDeniedException     when they lack permission for one of
+     *                                   its actions
+     * @throws \InvalidArgumentException when it assigns the ticket to someone
+     *                                   who cannot have it
+     */
+    public function authorize(Macro $macro, Ticket $ticket, UserInterface $user): void
+    {
+        foreach ($macro->getActions() as $action) {
+            // Not an action; apply() passes over it too.
+            if (!\is_array($action)) {
+                continue;
+            }
+            if (\in_array($action['type'] ?? '', ['status', 'change_status', 'set_status'], true) && \is_scalar($action['value'] ?? null)) {
+                // A custom status needs the permission of its built-in one.
+                $action['value'] = TicketStatusRepository::builtInStatus($this->em, (string) $action['value']);
+            }
+            foreach (RoutePermissions::requiredForMacroAction($action) as $slug) {
+                if (null !== $this->permissions && !$this->permissions->allows($user, $slug)) {
+                    throw new AccessDeniedException('You do not have the required permission: '.$slug);
+                }
+            }
+            $assignee = 'assign' === ($action['type'] ?? '') ? UserKeyResolver::normalize($action['value'] ?? null) : null;
+            if (null !== $assignee) {
+                $this->access?->assertAssignable($ticket, $assignee);
+            }
+        }
     }
 
     /**

@@ -6,9 +6,11 @@ namespace Escalated\Symfony\Tests\Kernel\Widget;
 
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Article;
+use Escalated\Symfony\Entity\Attachment;
 use Escalated\Symfony\Entity\ChatRoutingRule;
 use Escalated\Symfony\Entity\ChatSession;
 use Escalated\Symfony\Entity\Department;
+use Escalated\Symfony\Entity\Reply;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Service\ChatSessionService;
 use Escalated\Symfony\Service\TicketService;
@@ -226,6 +228,18 @@ final class WidgetApiContractTest extends EscalatedWebTestCase
         self::assertSame('Open', $status['status_label']);
         self::assertIsString($status['created_at']);
         self::assertSame([], $status['replies']);
+
+        $em = static::entityManager();
+        $ticket = $em->getRepository(Ticket::class)->findOneBy(['reference' => $created['reference']]);
+        foreach (['public.txt' => false, 'internal.txt' => true] as $name => $internal) {
+            $em->persist($reply = (new Reply())->setTicket($ticket)->setBody($name)->setIsInternalNote($internal));
+            $em->persist((new Attachment())->setTicket($ticket)->setReply($reply)->setOriginalFilename($name)->setStoredFilename($name));
+        }
+        $em->flush();
+        $em->clear();
+        $status = $this->api($client, 'GET', '/tickets/'.rawurlencode($created['reference']), null, $created['guest_access_token']);
+        self::assertStringContainsString('public.txt', json_encode($status, \JSON_THROW_ON_ERROR));
+        self::assertStringNotContainsString('internal.txt', json_encode($status, \JSON_THROW_ON_ERROR));
 
         $this->api($client, 'GET', '/tickets/'.rawurlencode($created['reference']), null, 'not-the-token');
         self::assertSame(404, $this->code($client));

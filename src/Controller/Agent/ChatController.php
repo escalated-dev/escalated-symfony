@@ -62,7 +62,14 @@ class ChatController extends AbstractController
         if (null === $agentId) {
             throw $this->createAccessDeniedException();
         }
-        $this->chatSessionService->assignAgent($session, $agentId);
+        try {
+            $accepted = $this->chatSessionService->acceptChat($session, $agentId);
+        } catch (\InvalidArgumentException $e) {
+            return $this->json(['error' => $e->getMessage()], Response::HTTP_FORBIDDEN);
+        }
+        if (!$accepted) {
+            return $this->json(['error' => 'Session is not waiting for an agent.'], Response::HTTP_CONFLICT);
+        }
 
         return $this->json(['data' => ['status' => 'accepted']]);
     }

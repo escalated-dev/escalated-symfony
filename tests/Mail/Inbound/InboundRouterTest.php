@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Mail\Inbound;
 
 use Escalated\Symfony\Entity\Ticket;
+use Escalated\Symfony\Mail\Inbound\InboundEmailService;
 use Escalated\Symfony\Mail\Inbound\InboundMessage;
 use Escalated\Symfony\Mail\Inbound\InboundRouter;
 use Escalated\Symfony\Mail\MessageIdUtil;
@@ -173,6 +174,13 @@ class InboundRouterTest extends TestCase
             bodyHtml: '<p>html</p>',
         );
         $this->assertSame('<p>html</p>', $htmlOnly->body());
+
+        $active = new InboundMessage(
+            fromEmail: 'a@b', fromName: null, toEmail: 'c@d', subject: 'hi',
+            bodyHtml: '<p>html</p><img src="x"onerror="a()"><script>a()</script>',
+        );
+        $this->assertSame('<p>html</p><img>', $active->body());
+        $this->assertSame(['<p>html</p><img>', false], InboundEmailService::agentReplyBody($active));
 
         $neither = new InboundMessage(
             fromEmail: 'a@b', fromName: null, toEmail: 'c@d', subject: 'hi',

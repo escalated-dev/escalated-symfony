@@ -61,6 +61,13 @@ class PurgeExpiredDataCommand extends Command
         $io->writeln(sprintf('Soft-deleted tickets past the %d-day grace period: %d%s.', DataRetentionService::GRACE_DAYS, $result['grace_expired'], $dryRun ? '' : ', permanently deleted'));
         $io->writeln(sprintf('Expired guest verification records: %d%s.', $result['guest_verifications'], $dryRun ? '' : ', deleted'));
 
+        if ($result['files_left'] > 0) {
+            $io->warning(sprintf('%d attachment file(s) were left where they are: no storage service here can delete them.', $result['files_left']));
+        }
+        if ($result['files_failed'] > 0) {
+            $io->warning(sprintf('%d attachment file(s) could not be deleted. Their attachments are kept and tried again on the next run.', $result['files_failed']));
+        }
+
         $io->success('Purge complete.');
 
         return Command::SUCCESS;

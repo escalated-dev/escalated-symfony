@@ -107,6 +107,14 @@ final class GuestPagesTest extends EscalatedWebTestCase
         $this->post(self::API, ['guest_name' => '', 'guest_email' => 'nope', 'subject' => '', 'description' => '', 'priority' => 'whenever', 'department_id' => 999]);
         self::assertSame(['guest_name', 'guest_email', 'subject', 'description', 'priority', 'department_id'], array_keys($this->lastErrors()));
 
+        // A department the page does not offer.
+        $em = static::entityManager();
+        $closed = (new Department())->setName('Closed')->setSlug('closed')->setIsActive(false);
+        $em->persist($closed);
+        $em->flush();
+        $this->post(self::API, ['department_id' => $closed->getId()] + $proof + $this->ticketBody());
+        self::assertSame(['department_id'], array_keys($this->lastErrors()));
+
         self::assertSame(0, static::entityManager()->getRepository(Ticket::class)->count([]));
     }
 

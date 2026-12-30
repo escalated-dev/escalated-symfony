@@ -38,13 +38,13 @@ class NewsletterDelivery
     #[ORM\Column(name: 'tracking_token', length: 40)]
     private string $trackingToken = '';
 
-    #[ORM\Column(name: 'sent_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'sent_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $sentAt = null;
 
-    #[ORM\Column(name: 'opened_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'opened_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $openedAt = null;
 
-    #[ORM\Column(name: 'last_clicked_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'last_clicked_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $lastClickedAt = null;
 
     #[ORM\Column(name: 'clicks_count', type: Types::INTEGER, options: ['default' => 0])]
@@ -59,16 +59,16 @@ class NewsletterDelivery
     #[ORM\Column(name: 'attempt_count', type: Types::SMALLINT, options: ['default' => 0])]
     private int $attemptCount = 0;
 
-    #[ORM\Column(name: 'claimed_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'claimed_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $claimedAt = null;
 
-    #[ORM\Column(name: 'next_attempt_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    #[ORM\Column(name: 'next_attempt_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeInterface $nextAttemptAt = null;
 
     #[ORM\Column(name: 'is_test', type: Types::BOOLEAN, options: ['default' => false])]
     private bool $isTest = false;
 
-    #[ORM\Column(name: 'created_at', type: Types::DATETIME_MUTABLE)]
+    #[ORM\Column(name: 'created_at', type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeInterface $createdAt;
 
     public function __construct()
@@ -148,7 +148,7 @@ class NewsletterDelivery
 
     public function setSentAt(?\DateTimeInterface $v): self
     {
-        $this->sentAt = $v;
+        $this->sentAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }
@@ -160,7 +160,7 @@ class NewsletterDelivery
 
     public function setOpenedAt(?\DateTimeInterface $v): self
     {
-        $this->openedAt = $v;
+        $this->openedAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }
@@ -172,7 +172,7 @@ class NewsletterDelivery
 
     public function setLastClickedAt(?\DateTimeInterface $v): self
     {
-        $this->lastClickedAt = $v;
+        $this->lastClickedAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }
@@ -232,7 +232,7 @@ class NewsletterDelivery
 
     public function setClaimedAt(?\DateTimeInterface $v): self
     {
-        $this->claimedAt = $v;
+        $this->claimedAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }
@@ -244,7 +244,7 @@ class NewsletterDelivery
 
     public function setNextAttemptAt(?\DateTimeInterface $v): self
     {
-        $this->nextAttemptAt = $v;
+        $this->nextAttemptAt = $v ? \DateTimeImmutable::createFromInterface($v) : null;
 
         return $this;
     }

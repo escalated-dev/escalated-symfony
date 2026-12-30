@@ -44,6 +44,23 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         $this->client->loginUser($this->agent);
     }
 
+    public function testAChatIsTakenByOneAgentOnly(): void
+    {
+        $service = static::getContainer()->get(ChatSessionService::class);
+        $started = $service->startSession(['guest_name' => 'Visitor', 'message' => 'Hello']);
+        $session = $started['session'];
+        $em = static::entityManager();
+
+        // Another agent took it after this copy was loaded.
+        $table = $em->getClassMetadata(ChatSession::class)->getTableName();
+        $em->getConnection()->update($table, ['status' => ChatSession::STATUS_ACTIVE, 'agent_id' => 999], ['id' => $session->getId()]);
+        self::assertTrue($session->isWaiting());
+
+        self::assertFalse($service->acceptChat($session, (int) $this->agent->getId()));
+        self::assertEquals(999, $em->getConnection()->fetchOne("SELECT agent_id FROM {$table}"));
+        self::assertNull($started['ticket']->getAssignedTo());
+    }
+
     public function testAgentCanAcceptMessageAndEndALiveChat(): void
     {
         $started = static::getContainer()->get(ChatSessionService::class)->startSession(['guest_name' => 'Visitor', 'message' => 'Hello']);
@@ -92,6 +109,9 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         $reply = $em->getRepository(Reply::class)->findOneBy(['body' => 'Macro reply']);
         self::assertNotNull($reply);
         self::assertSame($this->agent->getId(), $reply->getAuthorId());
+
+        $this->client->jsonRequest('POST', sprintf('/support/agent/tickets/%d/macros/%d/apply', $ticket->getId(), $other->getId()));
+        self::assertResponseStatusCodeSame(404);
     }
 
     public function testPersonalCannedResponsesList(): void

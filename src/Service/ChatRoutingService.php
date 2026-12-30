@@ -114,6 +114,7 @@ class ChatRoutingService
             static fn ($id) => null !== $id,
         ));
         $agentIds = $this->onlineAgents($agentIds);
+        // All of them are staff; only a restricted visibility asks for more.
         if ($this->access?->restricted()) {
             if (null === $ticket) {
                 return null;

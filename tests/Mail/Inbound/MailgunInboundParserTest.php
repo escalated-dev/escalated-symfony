@@ -29,6 +29,15 @@ final class MailgunInboundParserTest extends TestCase
         ];
     }
 
+    public function testTheSenderIsTheOneMailboxInTheFromHeader(): void
+    {
+        $from = fn (string $from): string => (new MailgunInboundParser())->parse(['from' => $from, 'sender' => 'bounce+1@relay.example'] + $this->sampleFormData)->fromEmail;
+
+        $this->assertSame('customer@example.com', $from('Customer <customer@example.com>'));
+        $this->assertSame('', $from('other@example.net, <customer@example.com>'));
+        $this->assertSame('customer@example.com', (new MailgunInboundParser())->parse(['from' => ''] + $this->sampleFormData)->fromEmail);
+    }
+
     public function testNameIsMailgun(): void
     {
         $this->assertSame('mailgun', (new MailgunInboundParser())->name());

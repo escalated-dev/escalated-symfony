@@ -11,6 +11,7 @@ use Escalated\Symfony\Security\UserKeyResolver;
 use Escalated\Symfony\Service\MacroService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 
 /**
@@ -52,7 +53,9 @@ class MacroController extends AbstractController
         $this->denyAccessUnlessGranted('ESCALATED_AGENT');
 
         $macro = $this->em->getRepository(Macro::class)->find($macroId);
-        if (null === $macro) {
+        $me = $this->currentUserId();
+        // Only a macro the agent may use: shared, or their own.
+        if (null === $macro || (!$macro->isShared() && (null === $me || (string) $macro->getCreatedBy() !== (string) $me))) {
             throw $this->createNotFoundException('Macro not found.');
         }
 
@@ -65,6 +68,13 @@ class MacroController extends AbstractController
         $agentId = $this->currentUserId();
         if (null === $agentId) {
             throw $this->createAccessDeniedException();
+        }
+        $user = $this->getUser();
+        \assert(null !== $user);
+        try {
+            $this->macroService->authorize($macro, $ticket, $user);
+        } catch (\InvalidArgumentException $e) {
+            return new JsonResponse(['message' => $e->getMessage()], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
         $this->macroService->apply($macro, $ticket, $agentId);
 

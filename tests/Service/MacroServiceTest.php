@@ -10,6 +10,7 @@ use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Service\MacroService;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use Symfony\Component\Security\Core\User\InMemoryUser;
 
 class MacroServiceTest extends TestCase
 {
@@ -21,6 +22,18 @@ class MacroServiceTest extends TestCase
         $this->assertSame([], $m->getActions());
         $this->assertTrue($m->isShared());
         $this->assertNull($m->getCreatedBy());
+    }
+
+    public function testEntriesThatAreNoActionsArePassedOver(): void
+    {
+        $service = new MacroService($this->createMock(EntityManagerInterface::class), new NullLogger());
+        $macro = (new Macro())->setActions(['note', null, 3, ['type' => 'set_priority', 'value' => 'high']]);
+        $ticket = new Ticket();
+
+        $service->authorize($macro, $ticket, new InMemoryUser('agent', null));
+        $service->apply($macro, $ticket, agentId: 7);
+
+        $this->assertSame('high', $ticket->getPriority());
     }
 
     public function testApplyChangesStatus(): void

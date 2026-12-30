@@ -48,7 +48,7 @@ distinguished_name = req_dn
      *     destination?: string|null, recipient?: string|null, audience?: string|null,
      *     in_response_to?: string|null, issuer?: string, name_id?: string,
      *     attributes?: array<string, string>, not_on_or_after?: int, not_before?: int,
-     *     assertion_id?: string, sign_assertion?: bool, sign_response?: bool, signing_key?: string|null,
+     *     assertion_id?: string, assertion_names_request?: bool, sign_assertion?: bool, sign_response?: bool, signing_key?: string|null,
      * }  $o
      */
     public function response(string $acs, string $audience, array $o = []): string
@@ -82,7 +82,7 @@ distinguished_name = req_dn
         $assertion = '<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:xs="http://www.w3.org/2001/XMLSchema" ID="'.$assertionId.'" Version="2.0" IssueInstant="'.$instant.'">'
             .'<saml:Issuer>'.$issuer.'</saml:Issuer>'
             .'<saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">'.$nameId.'</saml:NameID>'
-            .'<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="'.$notOnOrAfter.'"'.$recipientAttr.$irtAttr.'/></saml:SubjectConfirmation></saml:Subject>'
+            .'<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="'.$notOnOrAfter.'"'.$recipientAttr.(($o['assertion_names_request'] ?? true) ? $irtAttr : '').'/></saml:SubjectConfirmation></saml:Subject>'
             .'<saml:Conditions NotBefore="'.$notBefore.'" NotOnOrAfter="'.$notOnOrAfter.'">'.$audienceXml.'</saml:Conditions>'
             .'<saml:AuthnStatement AuthnInstant="'.$instant.'" SessionIndex="'.$assertionId.'"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement>'
             .$attrStatement

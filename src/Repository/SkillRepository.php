@@ -7,7 +7,10 @@ namespace Escalated\Symfony\Repository;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\Persistence\ManagerRegistry;
+use Escalated\Symfony\Entity\AgentSkill;
 use Escalated\Symfony\Entity\Skill;
+use Escalated\Symfony\Entity\SkillRoutingDepartment;
+use Escalated\Symfony\Entity\SkillRoutingTag;
 
 /**
  * @extends ServiceEntityRepository<Skill>
@@ -64,21 +67,22 @@ class SkillRepository extends ServiceEntityRepository
         }
 
         $conn = $this->getEntityManager()->getConnection();
+        $table = fn (string $class): string => $this->getEntityManager()->getClassMetadata($class)->getTableName();
 
         $agents = $conn->fetchAllAssociative(
-            'SELECT skill_id, COUNT(*) AS c FROM escalated_agent_skills WHERE skill_id IN (?) GROUP BY skill_id',
+            'SELECT skill_id, COUNT(*) AS c FROM '.$table(AgentSkill::class).' WHERE skill_id IN (?) GROUP BY skill_id',
             [$ids],
             [ArrayParameterType::INTEGER]
         );
 
         $tags = $conn->fetchAllAssociative(
-            'SELECT skill_id, COUNT(*) AS c FROM escalated_skill_routing_tags WHERE skill_id IN (?) GROUP BY skill_id',
+            'SELECT skill_id, COUNT(*) AS c FROM '.$table(SkillRoutingTag::class).' WHERE skill_id IN (?) GROUP BY skill_id',
             [$ids],
             [ArrayParameterType::INTEGER]
         );
 
         $depts = $conn->fetchAllAssociative(
-            'SELECT skill_id, COUNT(*) AS c FROM escalated_skill_routing_departments WHERE skill_id IN (?) GROUP BY skill_id',
+            'SELECT skill_id, COUNT(*) AS c FROM '.$table(SkillRoutingDepartment::class).' WHERE skill_id IN (?) GROUP BY skill_id',
             [$ids],
             [ArrayParameterType::INTEGER]
         );

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Mail\Inbound;
 
+use Escalated\Symfony\Mail\AddressParser;
 use Escalated\Symfony\Mail\SenderAuthentication;
 
 /**
@@ -19,9 +20,8 @@ use Escalated\Symfony\Mail\SenderAuthentication;
  * <p>Notes:
  * <ul>
  *   <li>Mailgun's {@code from} is typically
- *       {@code "Full Name <email@host>"} — extracts the display name
- *       portion separately and falls back to the {@code sender} field
- *       for the email. Strips surrounding quotes on the display name.</li>
+ *       {@code "Full Name <email@host>"}; the {@code sender} field is
+ *       only used without it.</li>
  *   <li>Mailgun hosts attachment content behind a URL (large
  *       attachments); we carry the URL through in
  *       {@link InboundAttachment::$downloadUrl}.</li>
@@ -41,8 +41,10 @@ final class MailgunInboundParser implements InboundEmailParser
 
     public function parse(array $rawPayload): InboundMessage
     {
-        $fromEmail = self::field($rawPayload, 'sender') ?? self::field($rawPayload, 'from') ?? '';
-        $fromName = self::extractFromName(self::field($rawPayload, 'from'));
+        // `from` is the From header; `sender` is the envelope MAIL FROM, which
+        // mailing lists and forwarders rewrite, so it is only a fallback.
+        $from = self::blankToNull(self::field($rawPayload, 'from'));
+        $sender = AddressParser::sender($from ?? self::field($rawPayload, 'sender') ?? '');
 
         $toEmail = self::field($rawPayload, 'recipient') ?? self::field($rawPayload, 'To') ?? '';
 
@@ -69,8 +71,8 @@ final class MailgunInboundParser implements InboundEmailParser
         }
 
         return new InboundMessage(
-            fromEmail: (string) $fromEmail,
-            fromName: self::blankToNull($fromName),
+            fromEmail: $sender['email'],
+            fromName: null === $from ? null : self::blankToNull($sender['name']),
             toEmail: (string) $toEmail,
             subject: (string) (self::field($rawPayload, 'subject') ?? ''),
             bodyText: self::blankToNull(self::field($rawPayload, 'body-plain')),
@@ -110,27 +112,6 @@ final class MailgunInboundParser implements InboundEmailParser
         $v = $payload[$key] ?? $payload[strtolower($key)] ?? null;
 
         return is_string($v) ? $v : (is_scalar($v) ? (string) $v : null);
-    }
-
-    private static function extractFromName(?string $raw): ?string
-    {
-        if (null === $raw || '' === $raw) {
-            return null;
-        }
-        $angle = strpos($raw, '<');
-        if (false === $angle || 0 === $angle) {
-            return null;
-        }
-        $name = trim(substr($raw, 0, $angle));
-        if ('' === $name) {
-            return null;
-        }
-        // Strip surrounding quotes if present.
-        if (strlen($name) >= 2 && str_starts_with($name, '"') && str_ends_with($name, '"')) {
-            $name = substr($name, 1, -1);
-        }
-
-        return '' === $name ? null : $name;
     }
 
     /**

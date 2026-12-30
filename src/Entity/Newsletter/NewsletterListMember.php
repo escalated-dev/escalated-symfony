@@ -25,7 +25,7 @@ class NewsletterListMember
     #[ORM\Column(name: 'contact_id', type: Types::INTEGER)]
     private int $contactId;
 
-    #[ORM\Column(name: 'added_at', type: Types::DATETIME_MUTABLE, options: ['default' => 'CURRENT_TIMESTAMP'])]
+    #[ORM\Column(name: 'added_at', type: Types::DATETIME_IMMUTABLE, options: ['default' => 'CURRENT_TIMESTAMP'])]
     private \DateTimeInterface $addedAt;
 
     #[ORM\Column(name: 'added_by', type: UserIdType::NAME, nullable: true)]

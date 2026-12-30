@@ -41,36 +41,40 @@ class NewsletterDispatcher
         $this->reclaimStuckRows();
 
         $conn = $this->em->getConnection();
-        $conn->beginTransaction();
-        try {
-            $ids = array_map('intval', $conn->fetchFirstColumn(
-                'SELECT id FROM escalated_newsletter_deliveries'
-                .' WHERE status = :s AND (next_attempt_at IS NULL OR next_attempt_at <= :now)'
-                .' ORDER BY id ASC LIMIT '.$this->batchSize,
-                ['s' => 'pending', 'now' => (new \DateTimeImmutable())->format('Y-m-d H:i:s')],
-            ));
-            if ($ids) {
-                $conn->executeStatement(
-                    'UPDATE escalated_newsletter_deliveries SET status = :ns, claimed_at = :ts WHERE id IN (?)',
-                    ['ns' => 'queued', 'ts' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'), $ids],
-                    [\PDO::PARAM_STR, \PDO::PARAM_STR, \Doctrine\DBAL\ArrayParameterType::INTEGER],
-                );
-            }
-            $conn->commit();
-        } catch (\Throwable $e) {
-            $conn->rollBack();
-            throw $e;
-        }
+        // Only while its newsletter is being sent, so not once it is paused.
+        $due = 'status = :pending AND (next_attempt_at IS NULL OR next_attempt_at <= :now)'
+            .' AND newsletter_id IN (SELECT n.id FROM '.$this->em->getClassMetadata(Newsletter::class)->getTableName().' n WHERE n.status = :sending)';
+        $now = static fn (): string => (new \DateTimeImmutable())->format('Y-m-d H:i:s');
+        $ids = array_map('intval', $conn->fetchFirstColumn(
+            'SELECT id FROM '.$this->deliveriesTable().' WHERE '.$due.' ORDER BY id ASC LIMIT '.$this->batchSize,
+            ['pending' => 'pending', 'sending' => 'sending', 'now' => $now()],
+        ));
 
         foreach ($ids as $id) {
+            // Mailed only by the run that claims it, when runs overlap.
+            $claimed = $conn->executeStatement(
+                'UPDATE '.$this->deliveriesTable().' SET status = :queued, claimed_at = :claimed WHERE id = :id AND '.$due,
+                ['queued' => 'queued', 'claimed' => $now(), 'id' => $id, 'pending' => 'pending', 'sending' => 'sending', 'now' => $now()],
+            );
+            if (1 !== (int) $claimed) {
+                continue;
+            }
             $d = $this->em->find(NewsletterDelivery::class, $id);
             if ($d) {
+                // One planned in this run is still in memory as it was before the
+                // claim, and putting it back to pending would save nothing.
+                $this->em->refresh($d);
                 $this->dispatchOne($d);
             }
         }
 
         $this->finalizeCompletedNewsletters();
         $this->checkAutoPause();
+    }
+
+    private function deliveriesTable(): string
+    {
+        return $this->em->getClassMetadata(NewsletterDelivery::class)->getTableName();
     }
 
     private function dispatchOne(NewsletterDelivery $delivery): void
@@ -111,7 +115,6 @@ class NewsletterDispatcher
             $this->mailer->send($email);
 
             $delivery->setStatus('sent')->setSentAt(new \DateTimeImmutable())->setClaimedAt(null);
-            $newsletter->incrementSummarySent();
             $this->em->flush();
         } catch (\Throwable $e) {
             $this->logger->warning("Newsletter delivery {$delivery->getId()} failed: ".$e->getMessage());
@@ -127,6 +130,22 @@ class NewsletterDispatcher
                     ->setNextAttemptAt((new \DateTimeImmutable())->modify("+{$backoffMinutes} minutes"));
             }
             $this->em->flush();
+
+            return;
+        }
+
+        // Apart from the above: the mail is out, whether it is counted or not.
+        try {
+            // In the database: another run may be mailing this newsletter too.
+            $this->em->createQueryBuilder()
+                ->update(Newsletter::class, 'n')
+                ->set('n.summarySent', 'n.summarySent + 1')
+                ->where('n.id = :id')
+                ->setParameter('id', $newsletter->getId())
+                ->getQuery()
+                ->execute();
+        } catch (\Throwable $e) {
+            $this->logger->warning("Newsletter delivery {$delivery->getId()} was sent but not counted: ".$e->getMessage());
         }
     }
 
@@ -134,7 +153,7 @@ class NewsletterDispatcher
     {
         $cutoff = (new \DateTimeImmutable())->modify("-{$this->claimTimeoutMinutes} minutes")->format('Y-m-d H:i:s');
         $this->em->getConnection()->executeStatement(
-            'UPDATE escalated_newsletter_deliveries SET status = :ns, claimed_at = NULL WHERE status = :s AND claimed_at < :cutoff',
+            'UPDATE '.$this->deliveriesTable().' SET status = :ns, claimed_at = NULL WHERE status = :s AND claimed_at < :cutoff',
             ['ns' => 'pending', 's' => 'queued', 'cutoff' => $cutoff],
         );
     }

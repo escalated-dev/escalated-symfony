@@ -48,7 +48,7 @@ class NewsletterViewInBrowserController extends AbstractController
             : null;
 
         return new Response(
-            $this->renderer->render($delivery, $newsletter, $contact, $templateData),
+            $this->renderer->render($delivery, $newsletter, $contact, $templateData, directLinks: true),
             Response::HTTP_OK,
             ['Content-Type' => 'text/html'],
         );

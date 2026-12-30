@@ -128,7 +128,7 @@ class ChatSessionService
         // Attempt auto-routing
         $agentId = $this->routingService->findAvailableAgent($ticket->getDepartment(), $ticket);
         if (null !== $agentId) {
-            $this->assignAgent($session, $agentId);
+            $this->acceptChat($session, $agentId);
         }
 
         ($this->delivery ?? $this->broadcaster)->broadcast(new BroadcastableEvent(
@@ -151,33 +151,84 @@ class ChatSessionService
     }
 
     /**
+     * Give a waiting chat to the agent who accepts it. False when it is no
+     * longer waiting; of two agents accepting together, one gets it.
+     *
+     * @throws \InvalidArgumentException when the agent cannot access the
+     *                                   chat's ticket
+     */
+    public function acceptChat(ChatSession $session, int|string $agentId): bool
+    {
+        // Before the transaction, whose first statement has to be the claim:
+        // SQLite refuses a write after a read that another write overtook.
+        $this->access?->assertVisible($session->getTicket());
+        $this->access?->assertAssignable($session->getTicket(), $agentId);
+
+        $accepted = $this->em->getConnection()->transactional(function () use ($session, $agentId): bool {
+            $claimed = $this->em->createQueryBuilder()
+                ->update(ChatSession::class, 's')
+                ->set('s.status', ':active')
+                ->where('s.id = :id')
+                ->andWhere('s.status = :waiting')
+                ->setParameter('active', ChatSession::STATUS_ACTIVE)
+                ->setParameter('id', $session->getId())
+                ->setParameter('waiting', ChatSession::STATUS_WAITING)
+                ->getQuery()
+                ->execute();
+            if (1 !== $claimed) {
+                return false;
+            }
+            $this->join($session, $agentId);
+
+            return true;
+        });
+        if (true !== $accepted) {
+            $this->em->refresh($session);
+
+            return false;
+        }
+        $this->announceJoined($session, $agentId);
+
+        return true;
+    }
+
+    /**
      * Assign an agent to a chat session.
      */
     public function assignAgent(ChatSession $session, int|string $agentId): ChatSession
     {
-        $session->setAgentId($agentId);
-        $session->setStatus(ChatSession::STATUS_ACTIVE);
-        $session->setAgentJoinedAt(new \DateTimeImmutable());
+        $this->join($session, $agentId);
+        $this->announceJoined($session, $agentId);
 
+        return $session;
+    }
+
+    private function join(ChatSession $session, int|string $agentId): void
+    {
         $ticket = $session->getTicket();
         $this->access?->assertVisible($ticket);
         $this->access?->assertAssignable($ticket, $agentId);
+
+        $session->setAgentId($agentId);
+        $session->setStatus(ChatSession::STATUS_ACTIVE);
+        $session->setAgentJoinedAt(new \DateTimeImmutable());
         $ticket->setAssignedTo($agentId);
 
         $this->em->flush();
+    }
 
+    private function announceJoined(ChatSession $session, int|string $agentId): void
+    {
         $this->announce(EventNames::CHAT_ASSIGNED, $session, ['agent_id' => $agentId]);
 
         ($this->delivery ?? $this->broadcaster)->broadcast(new BroadcastableEvent(
             'chat.agent_joined',
-            sprintf('ticket.%d', $ticket->getId()),
+            sprintf('ticket.%d', $session->getTicket()->getId()),
             [
                 'session_id' => $session->getId(),
                 'agent_id' => $agentId,
             ]
         ));
-
-        return $session;
     }
 
     /**
@@ -241,7 +292,7 @@ class ChatSessionService
         if (null === $toAgentId) {
             $agentId = $this->routingService->findAvailableAgent($toDepartment, $ticket);
             if (null !== $agentId) {
-                $this->assignAgent($session, $agentId);
+                $this->acceptChat($session, $agentId);
             }
         }
 

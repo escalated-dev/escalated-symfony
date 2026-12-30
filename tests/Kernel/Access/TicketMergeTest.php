@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Access;
 
+use Escalated\Symfony\Entity\Attachment;
 use Escalated\Symfony\Entity\Reply;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Event\TicketWorkflowEvent;
+use Escalated\Symfony\Service\TicketMergeService;
 use Escalated\Symfony\Service\TicketService;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
 use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
@@ -80,6 +82,42 @@ final class TicketMergeTest extends EscalatedWebTestCase
         self::assertSame($this->admin->getId(), $note->getMetadata()['merged_by'] ?? null);
 
         self::assertContains('ticket.status_changed:'.$source->getReference(), $this->events, 'webhooks and workflows hear the source close');
+    }
+
+    public function testTheAttachmentsOfMovedRepliesMoveAlong(): void
+    {
+        $source = $this->ticket('Printer on fire');
+        $target = $this->ticket('Printer still on fire');
+        $em = static::entityManager();
+        $attach = static fn (string $name, ?Reply $reply): Attachment => (new Attachment())->setTicket($source)->setReply($reply)->setOriginalFilename($name)->setStoredFilename($name);
+        $em->persist($attach('reply.txt', $this->tickets()->addReply($source, 7, 'See attached')));
+        $em->persist($attach('ticket.txt', null));
+        $em->flush();
+
+        $this->client->request('POST', '/support/admin/tickets/'.$source->getReference().'/merge', ['target_reference' => $target->getReference()]);
+
+        self::assertResponseRedirects();
+        $names = fn (Ticket $ticket): array => $this->reload($ticket)->getAttachments()->map(static fn (Attachment $a): string => $a->getOriginalFilename())->toArray();
+        self::assertSame(['reply.txt'], $names($target));
+        self::assertSame(['ticket.txt'], $names($source));
+    }
+
+    public function testATicketPurgedMeanwhileIsNotMerged(): void
+    {
+        $source = $this->ticket('Printer on fire');
+        $target = $this->ticket('Printer still on fire');
+        $this->tickets()->addReply($source, 7, 'First report');
+        $em = static::entityManager();
+        $em->getConnection()->delete($em->getClassMetadata(Ticket::class)->getTableName(), ['id' => $target->getId()]);
+        $merger = static::getContainer()->get(TicketMergeService::class);
+        \assert($merger instanceof TicketMergeService);
+
+        try {
+            $merger->merge($source, $target);
+            self::fail('Merged into a ticket that is gone.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('One of the tickets no longer exists.', $e->getMessage());
+        }
     }
 
     public function testATicketCannotBeMergedIntoItselfOrIntoAMergedTicket(): void

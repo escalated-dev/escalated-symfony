@@ -51,7 +51,7 @@ class EmailChannelService
     {
         // Bound as a boolean: PostgreSQL rejects an integer for a boolean column.
         $this->em->getConnection()->executeStatement(
-            'UPDATE escalated_email_channels SET is_default = ?',
+            'UPDATE '.$this->em->getClassMetadata(EmailChannel::class)->getTableName().' SET is_default = ?',
             [false],
             [Types::BOOLEAN],
         );

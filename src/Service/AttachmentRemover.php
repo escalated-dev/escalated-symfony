@@ -28,6 +28,7 @@ class AttachmentRemover
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly iterable $storages = [],
+        private readonly ?string $projectDir = null,
     ) {
     }
 
@@ -115,12 +116,43 @@ class AttachmentRemover
         if ('local' !== $disk || !LocalFileAttachmentStorage::wrote($path, $storedName)) {
             return false;
         }
+        $path = $this->locate($path);
+        if (null === $path) {
+            return false;
+        }
         clearstatcache(true, $path);
         if (is_file($path) ? !@unlink($path) : !self::isMissing($path)) {
             throw new \RuntimeException("Cannot delete file: {$path}");
         }
 
         return true;
+    }
+
+    /**
+     * The full path of a stored one, or null when its directory is nowhere to
+     * be found. A relative storage root is relative to where PHP ran: the
+     * public directory for a web request, usually the project for a command.
+     */
+    private function locate(string $path): ?string
+    {
+        if (LocalFileAttachmentStorage::isAbsolute($path)) {
+            return $path;
+        }
+        $directories = array_filter([(string) getcwd(), (string) $this->projectDir, null === $this->projectDir ? '' : $this->projectDir.'/public']);
+        $paths = array_map(static fn (string $directory): string => $directory.'/'.$path, $directories);
+        clearstatcache();
+        foreach ($paths as $full) {
+            if (is_file($full)) {
+                return $full;
+            }
+        }
+        foreach ($paths as $full) {
+            if (is_dir(\dirname($full))) {
+                return $full;
+            }
+        }
+
+        return null;
     }
 
     /**

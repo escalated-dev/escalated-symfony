@@ -27,9 +27,9 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
         if (!is_dir($root) && !mkdir($root, 0o755, true) && !is_dir($root)) {
             throw new \RuntimeException("Cannot create storage root: {$root}");
         }
-        // In full, so the purge knows the files wherever it runs. A full root
-        // is kept as configured, as it may go through a symlink.
-        $this->root = self::isFull($root) ? $root : (realpath($root) ?: $root);
+        // The path is also the file's address under `storage.base_url`, so a
+        // root stays as configured, except for parent segments in a full one.
+        $this->root = self::isAbsolute($root) && self::hasParentSegments($root) ? (realpath($root) ?: $root) : $root;
     }
 
     public function name(): string
@@ -55,9 +55,9 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
     }
 
     /**
-     * Whether an attachment's path is a full path put() returned, which ends
-     * in the stored name with its timestamp prefix. The root is not in the
-     * database, and no other path is known to be ours to delete.
+     * Whether an attachment's path is one put() returned, which ends in the
+     * stored name with its timestamp prefix. The root is not in the database,
+     * and no other path is known to be ours to delete.
      */
     public static function wrote(string $path, string $storedName): bool
     {
@@ -65,14 +65,18 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
 
         return 1 === preg_match('/\A\d{14}-\d{6}-[^\/\\\\]+\z/', $storedName)
             && str_ends_with($path, $storedName)
-            && self::isFull($path)
+            // A relative root may begin with parent segments.
+            && !self::hasParentSegments(self::isAbsolute($path) ? $path : (string) preg_replace('/\A(?:\.\.[\/\\\\])+/', '', $path))
             && 1 === preg_match('/[\/\\\\]\z/', $directory);
     }
 
-    /** Whether the path is absolute and has no parent segments. */
-    private static function isFull(string $path): bool
+    public static function isAbsolute(string $path): bool
     {
-        return 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path)
-            && 1 !== preg_match('/[\/\\\\]\.\.(?:[\/\\\\]|\z)/', $path);
+        return 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path);
+    }
+
+    private static function hasParentSegments(string $path): bool
+    {
+        return 1 === preg_match('/(?:\A|[\/\\\\])\.\.(?:[\/\\\\]|\z)/', $path);
     }
 }

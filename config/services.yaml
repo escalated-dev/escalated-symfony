@@ -179,6 +179,7 @@ services:
     Escalated\Symfony\Service\AttachmentRemover:
         arguments:
             $storages: !tagged_iterator escalated.attachment_storage
+            $projectDir: '%kernel.project_dir%'
 
     # Custom ticket action registry: tagged services + config-defined actions
     Escalated\Symfony\Service\TicketActionRegistry:

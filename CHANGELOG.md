@@ -36,7 +36,7 @@
 - If you use SAML and your firewall or access rules list the SSO paths one by one, make `GET {route_prefix}/sso/complete` public as well, under the same firewall as the other SSO routes.
 - If your identity provider leaves `InResponseTo` out of the assertion, have it sign the whole response.
 - A custom attachment storage must implement `RemovableAttachmentStorageInterface` for the purge to delete its files. Otherwise the files stay and the command says how many.
-- `LocalFileAttachmentStorage` with a relative root, or one with `..` in it, now stores full paths. Files stored under such a path before are left by the purge, which says how many.
+- `LocalFileAttachmentStorage` with an absolute root that has `..` in it now stores the resolved path. Files stored under such a path before are left by the purge, which says how many. With a relative root the purge looks for the files in the working directory, the project directory and its `public` directory.
 - Run the Doctrine migrations: `Version20261230000001` adds an index on `path` to `escalated_attachments`, which the purge uses.
 - API tokens that already belong to someone who is not staff are not removed. Review them under Admin > API tokens.
 - Automations, workflows and escalation rules still assign to the user they name, so check that it is a member of staff.

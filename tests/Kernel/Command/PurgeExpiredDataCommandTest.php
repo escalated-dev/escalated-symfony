@@ -394,6 +394,37 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
         rmdir($root);
     }
 
+    public function testFilesUnderARelativeRootAreFoundFromAnyWorkingDirectory(): void
+    {
+        $project = sys_get_temp_dir().'/escalated-purge-'.bin2hex(random_bytes(6));
+        mkdir($project.'/public', 0o755, true);
+        $ticket = $this->ticket(Ticket::STATUS_OPEN, null);
+        $cwd = (string) getcwd();
+        $files = [];
+        try {
+            // Stored by a command, by a web request, and with a full root.
+            foreach ([[$project, 'files'], [$project.'/public', 'files'], [$project.'/public', '../shared'], [$cwd, $project.'/full']] as [$directory, $root]) {
+                chdir($directory);
+                $path = (new LocalFileAttachmentStorage($root))->put('a.txt', 'x', 'text/plain');
+                $files[] = (string) realpath($path);
+                $this->attachment($ticket, '-1 day', $path);
+            }
+            $this->attachment($ticket, '-1 day', 'elsewhere/20261230000000-000000-a.txt');
+        } finally {
+            chdir($cwd);
+        }
+        $em = self::entityManager();
+        $ids = array_map('intval', $em->createQuery('SELECT a.id FROM '.Attachment::class.' a ORDER BY a.id')->getSingleColumnResult());
+
+        $deleted = AttachmentRemover::DELETED;
+        self::assertSame(
+            array_combine($ids, [$deleted, $deleted, $deleted, $deleted, AttachmentRemover::FILE_LEFT]),
+            (new AttachmentRemover($em, [], $project))->remove($ids),
+        );
+        array_map(self::assertFileDoesNotExist(...), $files);
+        array_map(rmdir(...), [$project.'/files', $project.'/public/files', $project.'/shared', $project.'/full', $project.'/public', $project]);
+    }
+
     public function testFilesInUseAreLookedUpOncePerBatch(): void
     {
         $ticket = $this->ticket(Ticket::STATUS_OPEN, null);

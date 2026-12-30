@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Mail\Inbound;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Escalated\Symfony\Entity\Attachment;
 use Escalated\Symfony\Entity\Reply;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Mail\Inbound\AttachmentDownloader;
@@ -206,23 +207,28 @@ class AttachmentDownloaderTest extends TestCase
         @rmdir($root);
     }
 
-    public function testARelativeStorageRootGivesFullPaths(): void
+    public function testTheRootStaysAsConfiguredInPathsAndUrls(): void
     {
         $cwd = (string) getcwd();
-        $name = 'esc-tests-'.uniqid();
+        $relative = 'esc-tests-'.uniqid();
+        $absolute = sys_get_temp_dir().DIRECTORY_SEPARATOR.$relative;
         chdir(sys_get_temp_dir());
         try {
-            $storage = new LocalFileAttachmentStorage($name);
+            foreach ([$relative, $absolute] as $root) {
+                $path = (new LocalFileAttachmentStorage($root))->put('hello.txt', 'payload', 'text/plain');
+                $this->assertSame('payload', file_get_contents($path));
+                unlink($path);
+
+                $this->assertSame($root.DIRECTORY_SEPARATOR.basename($path), $path);
+                $this->assertTrue(LocalFileAttachmentStorage::wrote($path, basename($path)));
+                $attachment = (new Attachment())->setPath($path);
+                $this->assertSame('https://cdn.example/uploads/'.ltrim($path, '/'), $attachment->resolveUrl('https://cdn.example/uploads/'));
+                $this->assertSame('/escalated/attachments//download', $attachment->resolveUrl());
+            }
         } finally {
             chdir($cwd);
+            rmdir($absolute);
         }
-        $path = $storage->put('hello.txt', 'payload', 'text/plain');
-
-        $this->assertFileExists($path);
-        $this->assertTrue(LocalFileAttachmentStorage::wrote($path, basename($path)));
-
-        unlink($path);
-        rmdir(dirname($path));
     }
 
     public function testAStorageRootWithParentSegmentsGivesFullPaths(): void

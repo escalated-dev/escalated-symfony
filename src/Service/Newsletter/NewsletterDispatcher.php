@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service\Newsletter;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
@@ -51,9 +52,9 @@ class NewsletterDispatcher
             ));
             if ($ids) {
                 $conn->executeStatement(
-                    'UPDATE escalated_newsletter_deliveries SET status = :ns, claimed_at = :ts WHERE id IN (?)',
-                    ['ns' => 'queued', 'ts' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'), $ids],
-                    [\PDO::PARAM_STR, \PDO::PARAM_STR, \Doctrine\DBAL\ArrayParameterType::INTEGER],
+                    'UPDATE escalated_newsletter_deliveries SET status = :ns, claimed_at = :ts WHERE id IN (:ids)',
+                    ['ns' => 'queued', 'ts' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'), 'ids' => $ids],
+                    ['ids' => ArrayParameterType::INTEGER],
                 );
             }
             $conn->commit();

@@ -8,6 +8,7 @@ use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Command\DispatchNewslettersCommand;
 use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
+use Escalated\Symfony\Entity\Newsletter\NewsletterDelivery;
 use Escalated\Symfony\Entity\Newsletter\NewsletterList;
 use Escalated\Symfony\Entity\Newsletter\NewsletterListMember;
 use Escalated\Symfony\Entity\Newsletter\NewsletterTemplate;
@@ -16,7 +17,10 @@ use Escalated\Symfony\Service\Newsletter\ContactSegmentResolver;
 use Escalated\Symfony\Service\Newsletter\NewsletterDispatcher;
 use Escalated\Symfony\Service\Newsletter\NewsletterPlanner;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Mime\Email;
+use Symfony\Component\Mime\RawMessage;
 
 final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
 {
@@ -49,6 +53,36 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
 
         self::assertSame([$ids[0]], $planned);
         self::assertSame(['sending', 'draft'], $db->fetchFirstColumn("SELECT status FROM {$table} ORDER BY id"));
+    }
+
+    public function testADueNewsletterIsMailed(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $em->persist($list = (new NewsletterList())->setName('Readers')->setKind('static'));
+        $em->persist($jane = (new Contact())->setEmail('jane@example.com'));
+        $em->persist($joe = (new Contact())->setEmail('joe@example.com'));
+        $em->flush();
+        foreach ([$jane, $joe] as $contact) {
+            $em->persist((new NewsletterListMember())->setListId((int) $list->getId())->setContactId((int) $contact->getId()));
+        }
+        $em->persist((new Newsletter())->setSubject('News')->setFromEmail('news@example.com')->setBodyMarkdown('Hello')
+            ->setTargetListId((int) $list->getId())->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour')));
+        $em->flush();
+        $em->clear();
+
+        // Everything is real but the mailer's transport.
+        $tester = new CommandTester((new Application(static::$kernel))->find('escalated:newsletters:dispatch'));
+        self::assertSame(0, $tester->execute([]), $tester->getDisplay());
+
+        $to = array_map(static fn (RawMessage $mail): string => $mail instanceof Email ? $mail->getTo()[0]->getAddress() : '', self::getMailerMessages());
+        self::assertSame(['jane@example.com', 'joe@example.com'], $to);
+        $db = $em->getConnection();
+        self::assertSame(['sent', 'sent'], $db->fetchFirstColumn('SELECT status FROM '.$em->getClassMetadata(NewsletterDelivery::class)->getTableName()));
+        self::assertEquals(
+            ['status' => 'sent', 'summary_total' => 2, 'summary_sent' => 2],
+            $db->fetchAssociative('SELECT status, summary_total, summary_sent FROM '.$em->getClassMetadata(Newsletter::class)->getTableName()),
+        );
     }
 
     public function testANewsletterThatCannotBePlannedDoesNotStopTheOthers(): void

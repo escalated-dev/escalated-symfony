@@ -290,6 +290,9 @@ class WidgetController extends AbstractController
 
         $ticketAttachments = [];
         foreach ($ticket->getAttachments() as $a) {
+            if (true === $a->getReply()?->isInternalNote()) {
+                continue;
+            }
             $ticketAttachments[] = $a->toArray();
         }
 

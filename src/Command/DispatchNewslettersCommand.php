@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Command;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
 use Escalated\Symfony\Service\Newsletter\NewsletterDispatcher;
 use Escalated\Symfony\Service\Newsletter\NewsletterPlanner;
@@ -25,6 +26,7 @@ class DispatchNewslettersCommand extends Command
         private readonly NewsletterPlanner $planner,
         private readonly NewsletterDispatcher $dispatcher,
         private readonly bool $enabled = false,
+        private readonly ?ManagerRegistry $registry = null,
     ) {
         parent::__construct();
     }
@@ -50,23 +52,49 @@ class DispatchNewslettersCommand extends Command
             ->getQuery()
             ->getSingleColumnResult();
 
+        $failed = 0;
         foreach ($due as $id) {
-            // Planned only by the run that claims it, and only while it is
-            // still scheduled and due. Undone together when planning fails.
-            $this->em->getConnection()->transactional(function () use ($io, $id): void {
-                $newsletter = $this->claim((int) $id);
-                if (null !== $newsletter) {
-                    $io->writeln(sprintf('Planning newsletter #%d', $id));
-                    $this->planner->plan($newsletter);
-                }
-            });
+            try {
+                // Planned only by the run that claims it, and only while it is
+                // still scheduled and due. Undone together when planning fails.
+                $this->em->getConnection()->transactional(function () use ($io, $id): void {
+                    $newsletter = $this->claim((int) $id);
+                    if (null !== $newsletter) {
+                        $io->writeln(sprintf('Planning newsletter #%d', $id));
+                        $this->planner->plan($newsletter);
+                    }
+                });
+            } catch (\Throwable $e) {
+                // Still scheduled, so the next run tries it again.
+                ++$failed;
+                $io->error(sprintf('Newsletter #%d could not be planned: %s', $id, $e->getMessage()));
+                $this->resetEntityManager();
+            }
         }
 
         $io->writeln('Dispatching batch...');
         $this->dispatcher->dispatchBatch();
+        if ($failed > 0) {
+            return Command::FAILURE;
+        }
         $io->success('Done.');
 
         return Command::SUCCESS;
+    }
+
+    /** Forget what the undone plan left in memory; a failed flush closes the manager. */
+    private function resetEntityManager(): void
+    {
+        if ($this->em->isOpen()) {
+            $this->em->clear();
+
+            return;
+        }
+        foreach ($this->registry?->getManagers() ?? [] as $name => $manager) {
+            if ($manager === $this->em) {
+                $this->registry->resetManager($name);
+            }
+        }
     }
 
     private function claim(int $id): ?Newsletter

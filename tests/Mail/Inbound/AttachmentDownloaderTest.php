@@ -206,6 +206,24 @@ class AttachmentDownloaderTest extends TestCase
         @rmdir($root);
     }
 
+    public function testARelativeStorageRootGivesFullPaths(): void
+    {
+        $cwd = (string) getcwd();
+        $name = 'esc-tests-'.uniqid();
+        chdir(sys_get_temp_dir());
+        try {
+            $path = (new LocalFileAttachmentStorage($name))->put('hello.txt', 'payload', 'text/plain');
+        } finally {
+            chdir($cwd);
+        }
+
+        $this->assertFileExists($path);
+        $this->assertTrue(LocalFileAttachmentStorage::wrote($path, basename($path)));
+
+        unlink($path);
+        rmdir(dirname($path));
+    }
+
     public function testLocalFileStorageRejectsEmptyRoot(): void
     {
         $this->expectException(\InvalidArgumentException::class);

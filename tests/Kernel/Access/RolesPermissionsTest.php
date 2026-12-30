@@ -530,6 +530,13 @@ final class RolesPermissionsTest extends EscalatedWebTestCase
         };
         self::assertSame(['test', ['agent']], $update(['name' => 'Taken', 'abilities' => ['*']]));
         self::assertSame(['Renamed', ['agent']], $update(['name' => 'Renamed', 'abilities' => ['agent']]));
+
+        // An admin token is an agent token as well.
+        $em->createQuery('UPDATE '.ApiToken::class.' t SET t.abilities = :a WHERE t.userId = :u')
+            ->setParameter('a', ['admin'], 'json')->setParameter('u', (string) $senior->getId())->execute();
+        $em->clear();
+        self::assertSame(['Renamed', ['admin']], $update(['abilities' => ['admin', 'other']]));
+        self::assertSame(['Renamed', ['agent']], $update(['abilities' => ['agent']]));
     }
 
     public function testANewsletterIsChangedOnlyBeforeItIsSentAndAScheduledOneNeedsTheSendPermission(): void

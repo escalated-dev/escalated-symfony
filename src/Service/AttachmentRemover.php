@@ -42,9 +42,10 @@ class AttachmentRemover
         foreach (array_chunk($ids, 500) as $chunk) {
             $rows = $this->rows('id', $chunk);
             // How many attachments use each file, looked up once per batch.
+            // Imported attachments may have no file, so no path.
             $uses = array_count_values(array_map(
                 self::file(...),
-                $this->rows('path', array_values(array_unique(array_column($rows, 'path')))),
+                $this->rows('path', array_values(array_diff(array_unique(array_column($rows, 'path')), ['']))),
             ));
 
             foreach ($rows as $row) {
@@ -61,7 +62,9 @@ class AttachmentRemover
                 }
 
                 $this->em->createQueryBuilder()->delete(Attachment::class, 'a')->where('a.id = :id')->setParameter('id', $id)->getQuery()->execute();
-                --$uses[$file];
+                if ('' !== $row['path']) {
+                    --$uses[$file];
+                }
             }
         }
 

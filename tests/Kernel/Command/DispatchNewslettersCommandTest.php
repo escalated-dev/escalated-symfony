@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Command;
 
+use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Command\DispatchNewslettersCommand;
 use Escalated\Symfony\Entity\Contact;
 use Escalated\Symfony\Entity\Newsletter\Newsletter;
@@ -48,6 +49,44 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
 
         self::assertSame([$ids[0]], $planned);
         self::assertSame(['sending', 'draft'], $db->fetchFirstColumn("SELECT status FROM {$table} ORDER BY id"));
+    }
+
+    public function testANewsletterThatCannotBePlannedDoesNotStopTheOthers(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        foreach (['Broken', 'Closes', 'Fine'] as $subject) {
+            $em->persist((new Newsletter())->setSubject($subject)->setFromEmail('news@example.com')->setTargetListId(1)
+                ->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour')));
+        }
+        $em->flush();
+        $em->clear();
+
+        $planner = $this->createMock(NewsletterPlanner::class);
+        $planner->method('plan')->willReturnCallback(static function (Newsletter $newsletter) use ($em): void {
+            $newsletter->setSummaryTotal(9);
+            if ('Closes' === $newsletter->getSubject()) {
+                // What a failed flush does.
+                $em->close();
+            }
+            if ('Fine' !== $newsletter->getSubject()) {
+                throw new \RuntimeException('no such function');
+            }
+            $em->flush();
+        });
+        $dispatcher = $this->createMock(NewsletterDispatcher::class);
+        $dispatcher->expects(self::once())->method('dispatchBatch')->willReturnCallback(static fn () => $em->flush());
+        $registry = static::getContainer()->get('doctrine');
+        \assert($registry instanceof ManagerRegistry);
+        $tester = new CommandTester(new DispatchNewslettersCommand($em, $planner, $dispatcher, true, $registry));
+
+        self::assertSame(1, $tester->execute([]));
+        self::assertStringContainsString('could not be planned: no such function', $tester->getDisplay());
+        $table = $em->getClassMetadata(Newsletter::class)->getTableName();
+        self::assertEquals(
+            [['Broken', 'scheduled', 0], ['Closes', 'scheduled', 0], ['Fine', 'sending', 9]],
+            $em->getConnection()->fetchAllNumeric("SELECT subject, status, summary_total FROM {$table} ORDER BY id"),
+        );
     }
 
     public function testLargeNewslettersArePlannedOneAfterTheOther(): void

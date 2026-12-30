@@ -197,6 +197,62 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
         }
     }
 
+    public function testAnAttachmentGoesWithTheTicketItsReplyIsOn(): void
+    {
+        $root = sys_get_temp_dir().'/escalated-purge-'.bin2hex(random_bytes(6));
+        $storage = new LocalFileAttachmentStorage($root);
+        $em = self::entityManager();
+        $gone = $this->ticket(Ticket::STATUS_CLOSED, null);
+        $gone->setDeletedAt(new \DateTimeImmutable('-31 days'));
+        $kept = $this->ticket(Ticket::STATUS_OPEN, null);
+        $files = [];
+        // As merges left them: the reply moved, its attachment did not.
+        foreach ([[$gone, $kept], [$kept, $gone]] as [$from, $to]) {
+            $em->persist($reply = (new Reply())->setTicket($to)->setBody('Moved'));
+            $files[] = $file = $storage->put('a.txt', 'x', 'text/plain');
+            $em->persist((new Attachment())->setTicket($from)->setReply($reply)->setOriginalFilename('a.txt')->setStoredFilename(basename($file))->setPath($file));
+        }
+        $em->flush();
+
+        try {
+            $this->purge([]);
+
+            self::assertFileExists($files[0]);
+            self::assertFileDoesNotExist($files[1]);
+            $em->clear();
+            $left = $em->getRepository(Attachment::class)->findAll();
+            self::assertSame([$files[0]], array_map(static fn (Attachment $a): string => $a->getPath(), $left));
+            self::assertSame($kept->getId(), $left[0]->getTicket()?->getId());
+            self::assertSame(1, $this->rows(Ticket::class));
+        } finally {
+            array_map(unlink(...), glob($root.'/*') ?: []);
+            rmdir($root);
+        }
+    }
+
+    public function testAttachmentsWithoutAFileAreNotLookedUp(): void
+    {
+        $ticket = $this->ticket(Ticket::STATUS_OPEN, null);
+        $this->attachment($ticket, '-1 day', '');
+        $this->attachment($ticket, '-1 day', '');
+        $em = new class(self::entityManager()) extends EntityManagerDecorator {
+            public int $queries = 0;
+
+            public function createQueryBuilder(): QueryBuilder
+            {
+                ++$this->queries;
+
+                return parent::createQueryBuilder();
+            }
+        };
+        $id = (int) $em->createQuery('SELECT MIN(a.id) FROM '.Attachment::class.' a')->getSingleScalarResult();
+
+        self::assertSame([$id => AttachmentRemover::DELETED], (new AttachmentRemover($em))->remove([$id]));
+        // One lookup by id and one delete.
+        self::assertSame(2, $em->queries);
+        self::assertSame(1, $this->rows(Attachment::class));
+    }
+
     public function testATicketWhoseFileCannotBeDeletedWaitsForTheNextPurge(): void
     {
         $storage = new class implements \Escalated\Symfony\Mail\Inbound\RemovableAttachmentStorageInterface {

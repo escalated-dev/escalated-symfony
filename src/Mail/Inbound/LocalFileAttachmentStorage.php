@@ -41,7 +41,10 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
         $micros = (int) (((float) $usec) * 1_000_000);
         $prefix = gmdate('YmdHis', (int) $sec).'-'.str_pad((string) $micros, 6, '0', STR_PAD_LEFT);
         $storedName = "{$prefix}-{$filename}";
-        $fullPath = rtrim($this->root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.$storedName;
+        // In full, so the purge knows the file wherever it runs. An absolute
+        // root is kept as configured, as it may go through a symlink.
+        $root = self::isAbsolute($this->root) ? $this->root : (realpath($this->root) ?: $this->root);
+        $fullPath = rtrim($root, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.$storedName;
 
         if (false === file_put_contents($fullPath, $content)) {
             throw new \RuntimeException("Cannot write file: {$fullPath}");
@@ -61,8 +64,13 @@ final class LocalFileAttachmentStorage implements AttachmentStorageInterface
 
         return 1 === preg_match('/\A\d{14}-\d{6}-[^\/\\\\]+\z/', $storedName)
             && str_ends_with($path, $storedName)
-            && 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path)
+            && self::isAbsolute($path)
             && 1 === preg_match('/[\/\\\\]\z/', $directory)
             && 1 !== preg_match('/(?:\A|[\/\\\\])\.\.(?:[\/\\\\]|\z)/', $directory);
+    }
+
+    private static function isAbsolute(string $path): bool
+    {
+        return 1 === preg_match('/\A(?:\/|\\\\|[A-Za-z]:[\/\\\\])/', $path);
     }
 }

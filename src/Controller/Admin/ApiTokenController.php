@@ -122,6 +122,10 @@ class ApiTokenController extends AbstractController
                 // fewer abilities needs no check.
                 $abilities = $this->abilities($payload);
                 $current = $token->getAbilities() ?? [];
+                if (\in_array('admin', $current, true)) {
+                    // ApiTokenAuthenticator gives an admin token both roles.
+                    $current[] = 'agent';
+                }
                 if (!\in_array('*', $current, true) && [] !== array_diff($abilities, $current)) {
                     $refusal = $this->refusalToActAs($token->getUserId());
                     if (null !== $refusal) {

@@ -254,7 +254,9 @@ class DataRetentionService
     }
 
     /**
-     * Delete the attachments of tickets and of their replies.
+     * Delete the attachments of tickets and of their replies. An attachment of
+     * a reply goes with the reply's ticket: merges used to move only the reply,
+     * so the attachment can still name the ticket the reply came from.
      *
      * @param list<int>           $ids
      * @param array<string, ?int> &$result
@@ -272,14 +274,30 @@ class DataRetentionService
             ->setParameter('ids', $ids)
             ->getQuery()
             ->getArrayResult();
-        $owners = [];
+        $owners = $moved = [];
         foreach ($rows as $row) {
-            $owners[(int) $row['id']] = [(int) $row['ticket'], (int) $row['replyTicket']];
+            $owner = (int) ($row['replyTicket'] ?? $row['ticket']);
+            if (\in_array($owner, $ids, true)) {
+                $owners[(int) $row['id']] = $owner;
+            } else {
+                $moved[$owner][] = (int) $row['id'];
+            }
+        }
+        // Deleting the old ticket would take these rows along.
+        foreach ($moved as $owner => $attachments) {
+            $this->em->createQueryBuilder()
+                ->update(Attachment::class, 'a')
+                ->set('a.ticket', ':owner')
+                ->where('a.id IN (:attachments)')
+                ->setParameter('owner', $owner)
+                ->setParameter('attachments', $attachments)
+                ->getQuery()
+                ->execute();
         }
 
         $keep = [];
         foreach ($this->removeAttachments(array_keys($owners), $result) as $failed) {
-            $keep = [...$keep, ...$owners[$failed]];
+            $keep[] = $owners[$failed];
         }
 
         return array_values(array_diff($ids, $keep));

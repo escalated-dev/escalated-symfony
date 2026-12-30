@@ -7,7 +7,8 @@ namespace Escalated\Symfony\Mail;
 /**
  * Reads the mailboxes in an RFC 5322 address header (From, To).
  *
- * Text in a quoted display name or a comment is never taken for an address.
+ * Text in a quoted display name or a comment is never taken for an address,
+ * and a comment separates what is around it, like a space.
  * One pass over the value; a quote, comment or angle bracket that is never
  * closed is ordinary text, as providers also hand over decoded names.
  */
@@ -64,7 +65,7 @@ final class AddressParser
             $char = $i < $length ? $value[$i] : ',';
 
             if ($i === $length || ',' === $char || ';' === $char) {
-                $email = [] === $angles ? self::address($bare) : (1 === count($angles) && !str_contains($bare, '@') ? self::address($angles[0]) : '');
+                $email = [] === $angles ? self::address($bare) : (1 === count($angles) && !str_contains($bare, '@') ? self::address(self::withoutComments($angles[0])) : '');
                 if ([] !== $angles || '' !== $email || $at) {
                     $mailboxes[] = ['email' => $email, 'name' => [] === $angles ? '' : self::clean($name)];
                     $name = $bare = '';
@@ -93,6 +94,8 @@ final class AddressParser
                         // From here on, $bare is what follows the brackets.
                         $bare = '';
                         $at = false;
+                    } else {
+                        $bare .= ' ';
                     }
                     $i = $end;
 
@@ -141,6 +144,23 @@ final class AddressParser
         }
 
         return null;
+    }
+
+    /** The text with a space for each comment. */
+    private static function withoutComments(string $text): string
+    {
+        $result = '';
+        for ($i = 0, $length = strlen($text); $i < $length; ++$i) {
+            $end = '"' === $text[$i] || '(' === $text[$i] ? self::closing($text, $i, $length) : $i;
+            if (null === $end) {
+                // Never closed, which no address has.
+                return $text;
+            }
+            $result .= '(' === $text[$i] ? ' ' : substr($text, $i, $end - $i + 1);
+            $i = $end;
+        }
+
+        return $result;
     }
 
     /** The address in the text, or an empty string when it is not exactly one. */

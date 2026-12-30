@@ -147,6 +147,26 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         self::assertSame(['joe@example.com'], $to);
     }
 
+    public function testMailsSentByOverlappingRunsAreAllCounted(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $this->deliveries('sending', ['jane@example.com']);
+        $renderer = static::getContainer()->get(NewsletterRenderer::class);
+        \assert($renderer instanceof NewsletterRenderer);
+        $db = $em->getConnection();
+        $table = $em->getClassMetadata(Newsletter::class)->getTableName();
+        // The other run counts its own mail while this one is sending.
+        $mailer = $this->createMock(MailerInterface::class);
+        $mailer->method('send')->willReturnCallback(static function () use ($db, $table): void {
+            $db->executeStatement("UPDATE {$table} SET summary_sent = summary_sent + 1");
+        });
+
+        (new NewsletterDispatcher($em, $mailer, $renderer, true))->dispatchBatch();
+
+        self::assertEquals(['sent', 2], $db->fetchNumeric("SELECT status, summary_sent FROM {$table}"));
+    }
+
     public function testAPausedNewsletterSendsNothing(): void
     {
         static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);

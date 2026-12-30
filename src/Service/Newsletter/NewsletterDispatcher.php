@@ -115,8 +115,15 @@ class NewsletterDispatcher
             $this->mailer->send($email);
 
             $delivery->setStatus('sent')->setSentAt(new \DateTimeImmutable())->setClaimedAt(null);
-            $newsletter->incrementSummarySent();
             $this->em->flush();
+            // In the database: another run may be mailing this newsletter too.
+            $this->em->createQueryBuilder()
+                ->update(Newsletter::class, 'n')
+                ->set('n.summarySent', 'n.summarySent + 1')
+                ->where('n.id = :id')
+                ->setParameter('id', $newsletter->getId())
+                ->getQuery()
+                ->execute();
         } catch (\Throwable $e) {
             $this->logger->warning("Newsletter delivery {$delivery->getId()} failed: ".$e->getMessage());
             $attempts = $delivery->getAttemptCount() + 1;

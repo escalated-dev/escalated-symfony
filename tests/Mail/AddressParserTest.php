@@ -32,6 +32,8 @@ final class AddressParserTest extends TestCase
             ['Jane <jane@example.com (work) other@example.com>', '', 'Jane <jane@example.com (work) other@example.com>'],
             ['Jane <jane(work)@example.com>', '', 'Jane <jane(work)@example.com>'],
             ['jane@example.com(work).test', '', 'jane@example.com(work).test'],
+            ['Jane <jane@example.com (Dept > 1 \\) ")>', 'jane@example.com', 'Jane'],
+            ['Jane <jane@example.com (>', '', 'Jane <jane@example.com (>'],
             ['', '', ''],
         ];
     }

@@ -8,6 +8,7 @@ use Escalated\Symfony\Entity\Attachment;
 use Escalated\Symfony\Entity\Reply;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Event\TicketWorkflowEvent;
+use Escalated\Symfony\Service\TicketMergeService;
 use Escalated\Symfony\Service\TicketService;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
 use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
@@ -99,6 +100,24 @@ final class TicketMergeTest extends EscalatedWebTestCase
         $names = fn (Ticket $ticket): array => $this->reload($ticket)->getAttachments()->map(static fn (Attachment $a): string => $a->getOriginalFilename())->toArray();
         self::assertSame(['reply.txt'], $names($target));
         self::assertSame(['ticket.txt'], $names($source));
+    }
+
+    public function testATicketPurgedMeanwhileIsNotMerged(): void
+    {
+        $source = $this->ticket('Printer on fire');
+        $target = $this->ticket('Printer still on fire');
+        $this->tickets()->addReply($source, 7, 'First report');
+        $em = static::entityManager();
+        $em->getConnection()->delete($em->getClassMetadata(Ticket::class)->getTableName(), ['id' => $target->getId()]);
+        $merger = static::getContainer()->get(TicketMergeService::class);
+        \assert($merger instanceof TicketMergeService);
+
+        try {
+            $merger->merge($source, $target);
+            self::fail('Merged into a ticket that is gone.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('One of the tickets no longer exists.', $e->getMessage());
+        }
     }
 
     public function testATicketCannotBeMergedIntoItselfOrIntoAMergedTicket(): void

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Service;
 
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 use Escalated\Symfony\Entity\Attachment;
@@ -327,25 +328,49 @@ class DataRetentionService
     {
         $deleted = 0;
         foreach (array_chunk($ids, 100) as $chunk) {
-            $chunk = $this->removeAttachmentsOf($chunk, $result);
-            if ([] === $chunk) {
-                continue;
-            }
-            $deleted += \count($chunk);
-            $this->em->createQueryBuilder()->delete(TicketFollower::class, 'f')->where('f.ticketId IN (:ids)')->setParameter('ids', $chunk)->getQuery()->execute();
-            $this->em->createQueryBuilder()->delete(DelayedAction::class, 'd')->where('d.ticketId IN (:ids)')->setParameter('ids', $chunk)->getQuery()->execute();
-            $this->em->createQueryBuilder()->delete(CustomFieldValue::class, 'v')->where('v.entityType = :type')->andWhere('v.entityId IN (:ids)')->setParameter('type', 'ticket')->setParameter('ids', $chunk)->getQuery()->execute();
+            $deleted += $this->em->getConnection()->transactional(function () use ($chunk, &$result): int {
+                // Held until the tickets are gone: a merge takes the same lock,
+                // so no reply moves away while its files are being deleted.
+                $this->em->createQueryBuilder()
+                    ->select('t.id')
+                    ->from(Ticket::class, 't')
+                    ->where('t.id IN (:ids)')
+                    ->orderBy('t.id')
+                    ->setParameter('ids', $chunk)
+                    ->getQuery()
+                    ->setLockMode(LockMode::PESSIMISTIC_WRITE)
+                    ->getSingleColumnResult();
 
-            // Fresh copies, so the cascades see every reply and attachment
-            // rather than whatever a managed instance happened to hold.
-            $this->em->clear();
-            foreach ($this->em->getRepository(Ticket::class)->findBy(['id' => $chunk]) as $ticket) {
-                $this->em->remove($ticket);
-            }
-            $this->em->flush();
-            $this->em->clear();
+                return $this->hardDeleteLockedTickets($chunk, $result);
+            });
         }
 
         return $deleted;
+    }
+
+    /**
+     * @param list<int>           $ids
+     * @param array<string, ?int> &$result
+     */
+    private function hardDeleteLockedTickets(array $ids, array &$result): int
+    {
+        $ids = $this->removeAttachmentsOf($ids, $result);
+        if ([] === $ids) {
+            return 0;
+        }
+        $this->em->createQueryBuilder()->delete(TicketFollower::class, 'f')->where('f.ticketId IN (:ids)')->setParameter('ids', $ids)->getQuery()->execute();
+        $this->em->createQueryBuilder()->delete(DelayedAction::class, 'd')->where('d.ticketId IN (:ids)')->setParameter('ids', $ids)->getQuery()->execute();
+        $this->em->createQueryBuilder()->delete(CustomFieldValue::class, 'v')->where('v.entityType = :type')->andWhere('v.entityId IN (:ids)')->setParameter('type', 'ticket')->setParameter('ids', $ids)->getQuery()->execute();
+
+        // Fresh copies, so the cascades see every reply and attachment
+        // rather than whatever a managed instance happened to hold.
+        $this->em->clear();
+        foreach ($this->em->getRepository(Ticket::class)->findBy(['id' => $ids]) as $ticket) {
+            $this->em->remove($ticket);
+        }
+        $this->em->flush();
+        $this->em->clear();
+
+        return \count($ids);
     }
 }

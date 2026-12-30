@@ -11,6 +11,7 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Table(name: 'escalated_attachments')]
 #[ORM\Index(columns: ['ticket_id'], name: 'idx_attachment_ticket')]
 #[ORM\Index(columns: ['reply_id'], name: 'idx_attachment_reply')]
+#[ORM\Index(columns: ['path'], name: 'idx_attachment_path')]
 class Attachment
 {
     #[ORM\Id]

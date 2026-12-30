@@ -122,10 +122,12 @@ final class AddressParser
         $open = $value[$start];
         $depth = 1;
         $quoted = false;
+        // Open comments inside angle brackets.
+        $comments = 0;
 
         for ($i = $start + 1; $i < $length; ++$i) {
             $char = $value[$i];
-            if ('\\' === $char && ('<' !== $open || $quoted)) {
+            if ('\\' === $char && ('<' !== $open || $quoted || $comments > 0)) {
                 ++$i;
             } elseif ('"' === $open) {
                 if ('"' === $char) {
@@ -136,6 +138,10 @@ final class AddressParser
                 if (0 === $depth) {
                     return $i;
                 }
+            } elseif (!$quoted && ('(' === $char || (')' === $char && $comments > 0))) {
+                $comments += '(' === $char ? 1 : -1;
+            } elseif ($comments > 0) {
+                continue;
             } elseif ('"' === $char) {
                 $quoted = !$quoted;
             } elseif ('>' === $char && !$quoted) {

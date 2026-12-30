@@ -252,6 +252,26 @@ final class PurgeExpiredDataCommandTest extends EscalatedKernelTestCase
         self::assertSame($target->getId(), $left[0]->getTicket()?->getId());
     }
 
+    public function testFilesOfATicketAreDeletedWhileTheTicketIsLocked(): void
+    {
+        $em = self::entityManager();
+        $gone = $this->ticket(Ticket::STATUS_CLOSED, null);
+        $gone->setDeletedAt(new \DateTimeImmutable('-31 days'));
+        $this->attachment($gone, '-1 day', 'a');
+        // SQLite has no row locks: this shows the transaction that holds them.
+        $locked = false;
+        $remover = $this->createMock(AttachmentRemover::class);
+        $remover->method('remove')->willReturnCallback(static function (array $ids) use (&$locked, $em): array {
+            $locked = $em->getConnection()->isTransactionActive();
+
+            return array_fill_keys($ids, AttachmentRemover::DELETED);
+        });
+
+        self::assertSame(1, $this->retention($remover)->purge()['grace_expired']);
+        self::assertTrue($locked);
+        self::assertSame(0, $this->rows(Ticket::class));
+    }
+
     public function testExpiredAttachmentsAreDeletedInBatches(): void
     {
         $this->set('retention_attachments', '1_year');

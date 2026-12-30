@@ -130,9 +130,7 @@ escalated:
             runtime_cwd: null   # where node_modules is; null is %kernel.project_dir%
 ```
 
-```bash
-npm install @escalated-dev/plugin-runtime @escalated-dev/plugin-slack
-```
+The runtime and the plugins are not on npm yet. Build them from their GitHub releases and install the packages in your project, as the [runtime installation guide](https://github.com/escalated-dev/escalated-plugin-runtime/blob/master/docs/installation.md) shows.
 
 The runtime is started on first use, in the PHP process that needs it: when
 the plugins screen lists plugins, or when an active SDK plugin has an event,

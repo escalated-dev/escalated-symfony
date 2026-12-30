@@ -12,6 +12,7 @@
 - Newsletter click links are signed and lead only to the address that was mailed. Links in newsletters already sent keep working while the newsletter contains that address and its template has not changed since. Previews and "view in browser" link directly.
 - Tickets and chats can only be assigned to staff, also with ticket visibility set to `all`.
 - With roles and permissions on, a macro is refused, and changes nothing, when the user lacks the permission for one of its actions. A macro that assigns the ticket to someone who cannot have it is refused too.
+- Changing a ticket to a custom status in the solved category needs `ticket.close`, as resolving it does: on one ticket, in bulk, through the staff API and in macros. The staff API checks the status whatever the request's `Content-Type`.
 - A personal macro can be applied only by the agent it belongs to.
 - Customers and guests can only open tickets in active departments.
 - The sender of a Mailgun or SES message is the one address in its From header. A From header with several addresses, or one that differs from what SES received, names no sender. Mailgun's envelope sender is used only when there is no From header.

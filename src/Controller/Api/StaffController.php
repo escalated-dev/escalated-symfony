@@ -9,6 +9,7 @@ use Escalated\Symfony\Entity\Department;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Rendering\TicketPresenter;
 use Escalated\Symfony\Rendering\UserDirectory;
+use Escalated\Symfony\Repository\TicketStatusRepository;
 use Escalated\Symfony\Security\EnsureAdminVoter;
 use Escalated\Symfony\Security\EnsureAgentVoter;
 use Escalated\Symfony\Security\TicketAccess;
@@ -160,7 +161,7 @@ final class StaffController extends AbstractController
             foreach ($macro->getActions() as $action) {
                 $required = match ($action['type']) {
                     'assign' => 'ticket.assign','add_note','note' => 'reply.create_internal','add_reply','reply','insert_canned_reply' => 'reply.create',
-                    'status','change_status','set_status' => in_array($action['value'], ['open', 'in_progress', 'waiting_on_customer', 'waiting_on_agent', 'escalated'], true) ? 'ticket.edit' : 'ticket.close',
+                    'status','change_status','set_status' => in_array(TicketStatusRepository::builtInStatus($this->em, (string) $action['value']), ['open', 'in_progress', 'waiting_on_customer', 'waiting_on_agent', 'escalated'], true) ? 'ticket.edit' : 'ticket.close',
                     default => 'ticket.edit',
                 };
                 if (null !== $grants && !in_array($required, $grants, true)) {

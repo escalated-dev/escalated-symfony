@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\EventSubscriber;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Escalated\Symfony\Repository\TicketStatusRepository;
 use Escalated\Symfony\Security\AccessFeatures;
 use Escalated\Symfony\Security\EnsureAdminVoter;
 use Escalated\Symfony\Security\EnsureAgentVoter;
@@ -39,6 +41,7 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
         private readonly AccessFeatures $features,
         private readonly UserPermissions $permissions,
         private readonly Security $security,
+        private readonly ?EntityManagerInterface $em = null,
     ) {
     }
 
@@ -76,7 +79,11 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
             return;
         }
         $request->attributes->set('_staff_grants', $granted);
-        $required = RoutePermissions::requiredFor($route, self::payload($request));
+        $required = RoutePermissions::requiredFor(
+            $route,
+            self::payload($request, $route),
+            null === $this->em ? null : fn (string $status): string => TicketStatusRepository::builtInStatus($this->em, $status),
+        );
         if (null === $required) {
             throw new AccessDeniedHttpException('This route has no permission mapping.');
         }
@@ -90,14 +97,14 @@ final class RoutePermissionSubscriber implements EventSubscriberInterface
 
     /**
      * The request body, whether it came as JSON (the shared pages and the
-     * API) or as a form.
+     * API) or as a form. The API reads JSON whatever the Content-Type says.
      *
      * @return array<string, mixed>
      */
-    private static function payload(Request $request): array
+    private static function payload(Request $request, string $route): array
     {
         $content = (string) $request->getContent();
-        if ('' !== $content && str_contains((string) $request->headers->get('Content-Type'), 'json')) {
+        if ('' !== $content && (str_starts_with($route, 'escalated.api.') || str_contains((string) $request->headers->get('Content-Type'), 'json'))) {
             $decoded = json_decode($content, true);
 
             return \is_array($decoded) ? $decoded : [];

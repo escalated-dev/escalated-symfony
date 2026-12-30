@@ -265,6 +265,45 @@ final class RolesPermissionsTest extends EscalatedWebTestCase
         self::assertNull($fresh?->getAssignedTo());
     }
 
+    public function testACustomSolvedStatusNeedsTicketClose(): void
+    {
+        $this->boot(true);
+        $em = static::entityManager();
+        $em->persist((new TicketStatus())->setSlug('refunded')->setLabel('Refunded')->setCategory(TicketStatus::CATEGORY_SOLVED));
+        $em->persist((new TicketStatus())->setSlug('with_supplier')->setLabel('With supplier')->setCategory(TicketStatus::CATEGORY_ON_HOLD));
+        $em->flush();
+        $this->give($this->agent, $this->customRole('Editors', ['ticket.view', 'ticket.edit']));
+        $token = $this->token($this->agent, ['agent']);
+        $this->client->loginUser($this->agent);
+        $single = fn (Ticket $ticket, string $status) => $this->send('POST', $this->agentTicket($ticket, 'status'), ['status' => $status]);
+        $bulk = fn (Ticket $ticket, string $status) => $this->send('POST', '/support/agent/tickets/bulk', ['ticket_ids' => [$ticket->getId()], 'action' => 'status', 'value' => $status]);
+        // The API reads the body as JSON whatever its type.
+        $api = fn (Ticket $ticket, string $status) => $this->client->request('POST', '/support/api/v1/tickets/'.$ticket->getReference().'/status', server: [
+            'HTTP_AUTHORIZATION' => 'Bearer '.$token, 'HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'text/plain',
+        ], content: (string) json_encode(['status' => $status]));
+        $status = static function (Ticket $ticket) use ($em): ?string {
+            $em->clear();
+
+            return $em->find(Ticket::class, $ticket->getId())?->getStatus();
+        };
+
+        $tickets = [];
+        foreach (['single' => $single, 'bulk' => $bulk, 'api' => $api] as $name => $change) {
+            $tickets[$name] = $this->ticket();
+            $change($tickets[$name], 'refunded');
+            self::assertResponseStatusCodeSame(403, $name);
+            self::assertSame('open', $status($tickets[$name]), $name);
+            $change($tickets[$name], 'with_supplier');
+            self::assertSame('in_progress', $status($tickets[$name]), $name);
+        }
+
+        $this->give($this->agent, 'agent');
+        foreach (['single' => $single, 'bulk' => $bulk, 'api' => $api] as $name => $change) {
+            $change($tickets[$name], 'refunded');
+            self::assertSame('resolved', $status($tickets[$name]), $name);
+        }
+    }
+
     public function testApplyingAMacroNeedsMacroViewAndTicketEdit(): void
     {
         $this->boot(true);

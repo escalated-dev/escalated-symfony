@@ -120,9 +120,9 @@ class MacroService
             if (!\is_array($action)) {
                 continue;
             }
-            if (\in_array($action['type'] ?? '', ['status', 'change_status', 'set_status'], true) && \is_string($action['value'] ?? null)) {
+            if (\in_array($action['type'] ?? '', ['status', 'change_status', 'set_status'], true) && \is_scalar($action['value'] ?? null)) {
                 // A custom status needs the permission of its built-in one.
-                $action['value'] = TicketStatusRepository::builtInStatus($this->em, $action['value']);
+                $action['value'] = TicketStatusRepository::builtInStatus($this->em, (string) $action['value']);
             }
             foreach (RoutePermissions::requiredForMacroAction($action) as $slug) {
                 if (null !== $this->permissions && !$this->permissions->allows($user, $slug)) {

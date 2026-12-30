@@ -240,11 +240,12 @@ final class RoutePermissions
      * The slugs a request to the named route needs, or null when the route is
      * not mapped (the caller refuses it).
      *
-     * @param array<string, mixed> $payload the request body
+     * @param array<string, mixed>            $payload       the request body
+     * @param (\Closure(string): string)|null $builtInStatus the built-in status a submitted one stands for
      *
      * @return list<string>|null
      */
-    public static function requiredFor(string $routeName, array $payload = []): ?array
+    public static function requiredFor(string $routeName, array $payload = [], ?\Closure $builtInStatus = null): ?array
     {
         $required = self::lookup($routeName);
 
@@ -259,10 +260,10 @@ final class RoutePermissions
             $action = \is_string($payload['action'] ?? null) ? $payload['action'] : '';
             $required = [...$required, ...(self::BULK_ACTIONS[$action] ?? [])];
             if ('status' === $action) {
-                $required = [...$required, ...self::closing($payload['value'] ?? null)];
+                $required = [...$required, ...self::closing($payload['value'] ?? null, $builtInStatus)];
             }
         } elseif (\array_key_exists('status', $payload) && \in_array('ticket.edit', $required, true)) {
-            $required = [...$required, ...self::closing($payload['status'])];
+            $required = [...$required, ...self::closing($payload['status'], $builtInStatus)];
         }
 
         return array_values(array_unique($required));
@@ -315,10 +316,16 @@ final class RoutePermissions
     }
 
     /**
+     * @param (\Closure(string): string)|null $builtInStatus
+     *
      * @return list<string>
      */
-    private static function closing(mixed $status): array
+    private static function closing(mixed $status, ?\Closure $builtInStatus = null): array
     {
+        if (null !== $builtInStatus && \is_scalar($status)) {
+            $status = $builtInStatus((string) $status);
+        }
+
         return \is_string($status) && \in_array($status, self::CLOSING_STATUSES, true) ? ['ticket.close'] : [];
     }
 

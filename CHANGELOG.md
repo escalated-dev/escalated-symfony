@@ -21,6 +21,8 @@
 
 - Newsletters, lists, templates, deliveries and a contact's opt-out can be saved on Doctrine DBAL 4. Their dates are `DateTimeImmutable` when read.
 - Newsletters are sent on Doctrine DBAL 4. The dispatch command failed as soon as there was a delivery to send.
+- Sending newsletters, setting the default email channel, listing skills and reading the audit log work with a `table_prefix` other than `escalated_`.
+- A newsletter mail that fails in the run that started the newsletter is tried again after 1 minute, not 10.
 - A scheduled newsletter is started only while it is still scheduled and due, and by one run of the dispatch command when two overlap.
 - A newsletter that cannot be planned no longer stops `escalated:newsletters:dispatch`: the others are sent, and the command exits with an error.
 - Merging a ticket moves the attachments of its replies too. The chat widget does not list the attachments of internal notes.

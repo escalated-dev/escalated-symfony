@@ -45,14 +45,14 @@ class NewsletterDispatcher
         $conn->beginTransaction();
         try {
             $ids = array_map('intval', $conn->fetchFirstColumn(
-                'SELECT id FROM escalated_newsletter_deliveries'
+                'SELECT id FROM '.$this->deliveriesTable()
                 .' WHERE status = :s AND (next_attempt_at IS NULL OR next_attempt_at <= :now)'
                 .' ORDER BY id ASC LIMIT '.$this->batchSize,
                 ['s' => 'pending', 'now' => (new \DateTimeImmutable())->format('Y-m-d H:i:s')],
             ));
             if ($ids) {
                 $conn->executeStatement(
-                    'UPDATE escalated_newsletter_deliveries SET status = :ns, claimed_at = :ts WHERE id IN (:ids)',
+                    'UPDATE '.$this->deliveriesTable().' SET status = :ns, claimed_at = :ts WHERE id IN (:ids)',
                     ['ns' => 'queued', 'ts' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'), 'ids' => $ids],
                     ['ids' => ArrayParameterType::INTEGER],
                 );
@@ -66,12 +66,20 @@ class NewsletterDispatcher
         foreach ($ids as $id) {
             $d = $this->em->find(NewsletterDelivery::class, $id);
             if ($d) {
+                // One planned in this run is still in memory as it was before the
+                // claim, and putting it back to pending would save nothing.
+                $this->em->refresh($d);
                 $this->dispatchOne($d);
             }
         }
 
         $this->finalizeCompletedNewsletters();
         $this->checkAutoPause();
+    }
+
+    private function deliveriesTable(): string
+    {
+        return $this->em->getClassMetadata(NewsletterDelivery::class)->getTableName();
     }
 
     private function dispatchOne(NewsletterDelivery $delivery): void
@@ -135,7 +143,7 @@ class NewsletterDispatcher
     {
         $cutoff = (new \DateTimeImmutable())->modify("-{$this->claimTimeoutMinutes} minutes")->format('Y-m-d H:i:s');
         $this->em->getConnection()->executeStatement(
-            'UPDATE escalated_newsletter_deliveries SET status = :ns, claimed_at = NULL WHERE status = :s AND claimed_at < :cutoff',
+            'UPDATE '.$this->deliveriesTable().' SET status = :ns, claimed_at = NULL WHERE status = :s AND claimed_at < :cutoff',
             ['ns' => 'pending', 's' => 'queued', 'cutoff' => $cutoff],
         );
     }

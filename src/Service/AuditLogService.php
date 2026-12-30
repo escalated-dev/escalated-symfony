@@ -58,7 +58,7 @@ class AuditLogService
     public function getLogsForEntity(string $entityType, int $entityId, int $limit = 50): array
     {
         return $this->em->getConnection()->fetchAllAssociative(
-            'SELECT * FROM escalated_audit_logs WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC LIMIT ?',
+            'SELECT * FROM '.$this->em->getClassMetadata(AuditLog::class)->getTableName().' WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC LIMIT ?',
             [$entityType, $entityId, $limit]
         );
     }
@@ -66,7 +66,7 @@ class AuditLogService
     public function getLogsByPerformer(string $performerType, int $performerId, int $limit = 50): array
     {
         return $this->em->getConnection()->fetchAllAssociative(
-            'SELECT * FROM escalated_audit_logs WHERE performer_type = ? AND performer_id = ? ORDER BY created_at DESC LIMIT ?',
+            'SELECT * FROM '.$this->em->getClassMetadata(AuditLog::class)->getTableName().' WHERE performer_type = ? AND performer_id = ? ORDER BY created_at DESC LIMIT ?',
             [$performerType, $performerId, $limit]
         );
     }

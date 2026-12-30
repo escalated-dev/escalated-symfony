@@ -85,6 +85,30 @@ final class DispatchNewslettersCommandTest extends EscalatedWebTestCase
         );
     }
 
+    public function testAMailThatFailsInItsFirstRunIsTriedAgainAfterAMinute(): void
+    {
+        static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);
+        $em = static::entityManager();
+        $em->persist($list = (new NewsletterList())->setName('Readers')->setKind('static'));
+        $em->persist($jane = (new Contact())->setEmail('jane@example.com'));
+        $em->flush();
+        $em->persist((new NewsletterListMember())->setListId((int) $list->getId())->setContactId((int) $jane->getId()));
+        $em->persist((new Newsletter())->setSubject('News')->setFromEmail('not an address')->setBodyMarkdown('Hello')
+            ->setTargetListId((int) $list->getId())->setStatus('scheduled')->setScheduledAt(new \DateTime('-1 hour')));
+        $em->flush();
+        $em->clear();
+        $run = static fn (): int => (new CommandTester((new Application(static::$kernel))->find('escalated:newsletters:dispatch')))->execute([]);
+        $table = $em->getClassMetadata(NewsletterDelivery::class)->getTableName();
+        $db = $em->getConnection();
+
+        $run();
+        self::assertEquals(['pending', 1, null], $db->fetchNumeric("SELECT status, attempt_count, claimed_at FROM {$table}"));
+
+        $db->executeStatement("UPDATE {$table} SET next_attempt_at = ?", [date('Y-m-d H:i:s', time() - 1)]);
+        $run();
+        self::assertEquals(['pending', 2, null], $db->fetchNumeric("SELECT status, attempt_count, claimed_at FROM {$table}"));
+    }
+
     public function testANewsletterThatCannotBePlannedDoesNotStopTheOthers(): void
     {
         static::clientWithSchema(['escalated' => ['enable_newsletters' => true]]);

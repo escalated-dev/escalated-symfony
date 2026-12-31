@@ -299,7 +299,9 @@ ESCALATED_USER_KEY_TYPE=uuid
 It is read from the environment (not the bundle config) because the Doctrine
 type's SQL declaration is resolved outside the container. Existing integer-keyed
 installs need no change — the default (`int`) produces the same schema and reads
-ids back as `int`. Generate a Doctrine migration after changing it.
+ids back as `int`. Set it before the first `migrate`: the bundle's migrations
+create the columns with this type. If the tables exist already, generate a
+migration for the change with `php bin/console doctrine:migrations:diff`.
 
 ### 3. Run migrations
 

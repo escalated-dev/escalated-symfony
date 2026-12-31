@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\BundleMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260801000001 extends BundleMigration
 {
@@ -26,7 +27,7 @@ final class Version20260801000001 extends BundleMigration
         $responses->addColumn('body', 'text');
         $responses->addColumn('category', 'string', ['length' => 255, 'notnull' => false]);
         $responses->addColumn('is_shared', 'boolean');
-        $responses->addColumn('created_by', 'integer', ['notnull' => false]);
+        $responses->addColumn('created_by', UserIdType::NAME, ['notnull' => false]);
         $responses->addColumn('created_at', 'datetime_immutable');
         $responses->addColumn('updated_at', 'datetime_immutable');
         $responses->setPrimaryKey(['id']);

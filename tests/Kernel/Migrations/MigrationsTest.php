@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Tests\Kernel\Migrations;
 
 use Doctrine\Migrations\DependencyFactory;
 use Escalated\Symfony\Tests\Kernel\EscalatedKernelTestCase;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\ApplicationTester;
 
@@ -28,8 +29,12 @@ final class MigrationsTest extends EscalatedKernelTestCase
 {
     private ApplicationTester $console;
 
+    private ?string $previousKeyType = null;
+
     protected function setUp(): void
     {
+        $this->previousKeyType = $_ENV['ESCALATED_USER_KEY_TYPE'] ?? null;
+
         // No fixture host user: bundle migrations create the bundle's tables,
         // and schema:validate compares against every mapped entity.
         self::bootKernel(['host_user' => false]);
@@ -40,6 +45,16 @@ final class MigrationsTest extends EscalatedKernelTestCase
 
         // Start from an empty database, whichever one the run points at.
         $this->console(['command' => 'doctrine:schema:drop', '--full-database' => true, '--force' => true]);
+    }
+
+    protected function tearDown(): void
+    {
+        if (null === $this->previousKeyType) {
+            unset($_ENV['ESCALATED_USER_KEY_TYPE']);
+        } else {
+            $_ENV['ESCALATED_USER_KEY_TYPE'] = $this->previousKeyType;
+        }
+        parent::tearDown();
     }
 
     public function testEveryShippedMigrationIsDiscovered(): void
@@ -61,8 +76,13 @@ final class MigrationsTest extends EscalatedKernelTestCase
         self::assertSame($shipped, $discovered, 'every file in migrations/ must be registered with Doctrine Migrations');
     }
 
-    public function testMigratingAnEmptyDatabaseProducesTheMappedSchema(): void
+    #[TestWith(['int'])]
+    #[TestWith(['bigint'])]
+    #[TestWith(['uuid'])]
+    public function testMigratingAnEmptyDatabaseProducesTheMappedSchema(string $userKeyType): void
     {
+        $_ENV['ESCALATED_USER_KEY_TYPE'] = $userKeyType;
+
         $exitCode = $this->console(['command' => 'doctrine:migrations:migrate', '--no-interaction' => true]);
         self::assertSame(0, $exitCode, "doctrine:migrations:migrate failed:\n".$this->console->getDisplay());
 

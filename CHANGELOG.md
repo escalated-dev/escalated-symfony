@@ -6,6 +6,7 @@
 
 - Automations, escalation rules and workflows assign tickets to staff only, as the ticket pages do. An action that names someone else changes nothing: the workflow log shows it as failed, and automations and escalation rules log a warning.
 - The widget's ticket and reply endpoints and the rating endpoint answer 422 when a field is not text or a number, or the subject or name is too long. They answered 500, or stored a rating of 1.
+- A new install with `ESCALATED_USER_KEY_TYPE` set to `uuid`, `string` or `bigint` gets user columns of that type, and `doctrine:schema:validate` passes. Most were created as integers. Existing installs: run `doctrine:migrations:diff` if `schema:validate` reports a difference.
 
 ## [0.3.18] - 2026-12-30
 

@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\BundleMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260522000001 extends BundleMigration
 {
@@ -26,7 +27,7 @@ final class Version20260522000001 extends BundleMigration
         $lists->addColumn('description', 'text', ['notnull' => false]);
         $lists->addColumn('kind', 'string', ['length' => 16]);
         $lists->addColumn('filter_json', 'json', ['notnull' => false]);
-        $lists->addColumn('created_by', 'integer', ['notnull' => false]);
+        $lists->addColumn('created_by', UserIdType::NAME, ['notnull' => false]);
         $lists->addColumn('created_at', 'datetime');
         $lists->addColumn('updated_at', 'datetime');
         $lists->setPrimaryKey(['id']);
@@ -38,7 +39,7 @@ final class Version20260522000001 extends BundleMigration
         $members->addColumn('list_id', 'integer');
         $members->addColumn('contact_id', 'integer');
         $members->addColumn('added_at', 'datetime', ['default' => 'CURRENT_TIMESTAMP']);
-        $members->addColumn('added_by', 'integer', ['notnull' => false]);
+        $members->addColumn('added_by', UserIdType::NAME, ['notnull' => false]);
         $members->setPrimaryKey(['id']);
         $members->addUniqueIndex(['list_id', 'contact_id'], 'uniq_nl_list_contact');
         $members->addIndex(['contact_id'], 'idx_nlm_contact');
@@ -52,7 +53,7 @@ final class Version20260522000001 extends BundleMigration
         $templates->addColumn('subject_template', 'string', ['length' => 998, 'notnull' => false]);
         $templates->addColumn('body_markdown', 'text');
         $templates->addColumn('merge_fields_schema', 'json', ['notnull' => false]);
-        $templates->addColumn('created_by', 'integer', ['notnull' => false]);
+        $templates->addColumn('created_by', UserIdType::NAME, ['notnull' => false]);
         $templates->addColumn('created_at', 'datetime');
         $templates->addColumn('updated_at', 'datetime');
         $templates->setPrimaryKey(['id']);
@@ -72,8 +73,8 @@ final class Version20260522000001 extends BundleMigration
         $newsletters->addColumn('status', 'string', ['length' => 16, 'default' => 'draft']);
         $newsletters->addColumn('scheduled_at', 'datetime', ['notnull' => false]);
         $newsletters->addColumn('sent_at', 'datetime', ['notnull' => false]);
-        $newsletters->addColumn('created_by', 'integer', ['notnull' => false]);
-        $newsletters->addColumn('sent_by', 'integer', ['notnull' => false]);
+        $newsletters->addColumn('created_by', UserIdType::NAME, ['notnull' => false]);
+        $newsletters->addColumn('sent_by', UserIdType::NAME, ['notnull' => false]);
         foreach (['summary_total', 'summary_sent', 'summary_opened', 'summary_clicked', 'summary_bounced', 'summary_complained'] as $counter) {
             $newsletters->addColumn($counter, 'integer', ['default' => 0]);
         }

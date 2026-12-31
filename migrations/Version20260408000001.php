@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\BundleMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260408000001 extends BundleMigration
 {
@@ -32,7 +33,7 @@ final class Version20260408000001 extends BundleMigration
         $sessions->addColumn('id', 'integer', ['autoincrement' => true]);
         $sessions->addColumn('ticket_id', 'integer', ['notnull' => true]);
         $sessions->addColumn('status', 'string', ['length' => 32, 'default' => 'waiting']);
-        $sessions->addColumn('agent_id', 'integer', ['notnull' => false]);
+        $sessions->addColumn('agent_id', UserIdType::NAME, ['notnull' => false]);
         $sessions->addColumn('visitor_user_agent', 'string', ['length' => 255, 'notnull' => false]);
         $sessions->addColumn('visitor_ip', 'string', ['length' => 45, 'notnull' => false]);
         $sessions->addColumn('visitor_page_url', 'string', ['length' => 255, 'notnull' => false]);

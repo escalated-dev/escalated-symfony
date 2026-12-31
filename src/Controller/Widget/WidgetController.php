@@ -184,8 +184,16 @@ class WidgetController extends AbstractController
         $name = WidgetRequest::guestName($data);
         $email = WidgetRequest::guestEmail($data);
 
-        if (empty($data['subject']) || null === $name || null === $email) {
+        $subject = \is_string($data['subject'] ?? null) ? trim($data['subject']) : '';
+        if ('' === $subject || null === $name || null === $email) {
             return WidgetRequest::error('Subject, name, and email are required.', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        if (mb_strlen($subject) > 255 || mb_strlen($name) > 255) {
+            return WidgetRequest::error('Subject and name may not be greater than 255 characters.', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        $description = $data['description'] ?? null;
+        if (null !== $description && !\is_string($description)) {
+            return WidgetRequest::error('The description must be text.', Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
         if (!WidgetMetadata::isValid($data['metadata'] ?? null)) {
@@ -215,10 +223,10 @@ class WidgetController extends AbstractController
                 $data['verification_code'],
                 $email,
                 GuestVerification::PURPOSE_TICKET,
-                function () use ($data, $name, $email, $department, $metadata): array {
+                function () use ($subject, $description, $name, $email, $department, $metadata): array {
                     $ticket = $this->ticketService->create(array_filter([
-                        'subject' => $data['subject'],
-                        'description' => $data['description'] ?? null,
+                        'subject' => $subject,
+                        'description' => $description,
                         'guest_name' => $name,
                         'guest_email' => $email,
                         'department_id' => $department?->getId(),
@@ -341,12 +349,12 @@ class WidgetController extends AbstractController
             return self::noStore(WidgetRequest::error('Ticket not found.', Response::HTTP_NOT_FOUND));
         }
 
-        $data = json_decode($request->getContent(), true) ?? [];
-        if (empty($data['body'])) {
+        $body = WidgetRequest::body($request)['body'] ?? null;
+        if (!\is_string($body) || '' === trim($body)) {
             return WidgetRequest::error('Reply body is required.', Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        $reply = $this->ticketService->addReply($ticket, 0, $data['body']);
+        $reply = $this->ticketService->addReply($ticket, 0, $body);
 
         $response = $this->json([
             'data' => [

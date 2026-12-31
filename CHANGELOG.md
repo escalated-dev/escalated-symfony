@@ -5,6 +5,7 @@
 ### Fixed
 
 - Automations, escalation rules and workflows assign tickets to staff only, as the ticket pages do. An action that names someone else changes nothing: the workflow log shows it as failed, and automations and escalation rules log a warning.
+- The widget's ticket and reply endpoints and the rating endpoint answer 422 when a field is not text or a number, or the subject or name is too long. They answered 500, or stored a rating of 1.
 
 ## [0.3.18] - 2026-12-30
 

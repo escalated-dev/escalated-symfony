@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Automations, escalation rules and workflows assign tickets to staff only, as the ticket pages do. An action that names someone else changes nothing: the workflow log shows it as failed, and automations and escalation rules log a warning.
+
 ## [0.3.18] - 2026-12-30
 
 ### Security

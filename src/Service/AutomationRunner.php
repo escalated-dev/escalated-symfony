@@ -11,6 +11,7 @@ use Escalated\Symfony\Entity\Tag;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Import\ImportContext;
 use Escalated\Symfony\Repository\TicketStatusRepository;
+use Escalated\Symfony\Security\TicketAccess;
 use Escalated\Symfony\Security\UserKeyResolver;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -30,6 +31,7 @@ class AutomationRunner
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly LoggerInterface $logger = new NullLogger(),
+        private readonly ?TicketAccess $access = null,
     ) {
     }
 
@@ -175,7 +177,11 @@ class AutomationRunner
                         $this->em->flush();
                         break;
                     case 'assign':
-                        $ticket->setAssignedTo(UserKeyResolver::normalize($value));
+                        $assignee = UserKeyResolver::normalize($value);
+                        if (null !== $assignee) {
+                            $this->access?->assertAssignable($ticket, $assignee);
+                        }
+                        $ticket->setAssignedTo($assignee);
                         $this->em->flush();
                         break;
                     case 'add_tag':

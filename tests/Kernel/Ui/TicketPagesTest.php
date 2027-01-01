@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Kernel\Ui;
 
 use Escalated\Symfony\Entity\AgentProfile;
+use Escalated\Symfony\Entity\Attachment;
 use Escalated\Symfony\Entity\CannedResponse;
 use Escalated\Symfony\Entity\Department;
 use Escalated\Symfony\Entity\Macro;
@@ -18,6 +19,7 @@ use Escalated\Symfony\Service\TicketService;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
 use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 /**
  * The core ticket pages, against the props the shared Vue pages read
@@ -180,6 +182,32 @@ final class TicketPagesTest extends EscalatedWebTestCase
         self::assertTrue($page['props']['is_snoozed']);
         self::assertTrue($page['props']['ticket']['is_snoozed']);
         self::assertNotNull($page['props']['ticket']['snoozed_until']);
+    }
+
+    public function testStaffPagesDoNotOfferTheFilesTheirReplyFormsWouldDrop(): void
+    {
+        $ticket = $this->customerTicket('With a file');
+        $em = static::entityManager();
+        $this->client->loginUser($this->admin);
+        $path = (string) tempnam(sys_get_temp_dir(), 'esc');
+        file_put_contents($path, 'log');
+
+        try {
+            foreach (['agent', 'admin'] as $area) {
+                $base = '/support/'.$area.'/tickets/'.$ticket->getReference();
+                foreach (['reply', 'note'] as $form) {
+                    $body = $area.' '.$form;
+                    $file = new UploadedFile($path, 'error.log', 'text/plain', null, true);
+                    $this->client->request('POST', $base.'/'.$form, ['body' => $body], ['attachments' => [$file]]);
+                    self::assertResponseRedirects();
+                    self::assertSame(1, $em->getRepository(Reply::class)->count(['body' => $body]));
+                }
+                self::assertSame(0, $em->getRepository(Attachment::class)->count([]), 'files are stored now: offer them again');
+                self::assertFalse($this->visit($base)['props']['attachmentsEnabled'] ?? null, $area);
+            }
+        } finally {
+            unlink($path);
+        }
     }
 
     public function testAgentsAreNotAdmins(): void

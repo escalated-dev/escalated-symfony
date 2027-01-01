@@ -132,6 +132,7 @@ abstract class TicketDeskController extends UiController
             'is_following' => $this->presenter->isFollowing($ticket, $me),
             'followers_count' => $this->presenter->followersCount($ticket),
             'custom_fields' => $this->customFields?->forTicket($ticket) ?? [],
+            'attachmentsEnabled' => false, // no upload store: doReply() takes text only
         ];
     }
 

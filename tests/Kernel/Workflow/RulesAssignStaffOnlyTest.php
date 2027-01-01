@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Tests\Kernel\Workflow;
 
 use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\Automation;
+use Escalated\Symfony\Entity\DelayedAction;
 use Escalated\Symfony\Entity\EscalationRule;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Entity\Workflow;
@@ -66,6 +67,29 @@ final class RulesAssignStaffOnlyTest extends EscalatedKernelTestCase
         $log = self::entityManager()->getRepository(WorkflowLog::class)->findOneBy([]);
         self::assertNotNull($log);
         self::assertStringContainsString('failed', (string) json_encode($log->getActionsExecuted()));
+    }
+
+    public function testTheWorkflowLogSaysTheDelayedAssignmentFailed(): void
+    {
+        $em = self::entityManager();
+        $ticket = (new Ticket())->setSubject('Printer on fire')->setReference('ESC-1');
+        $workflow = (new Workflow())->setName('Assign later')->setTriggerEvent('ticket.created')->setConditions([])->setActions([])->setIsActive(true);
+        $em->persist($ticket);
+        $em->persist($workflow);
+        $em->flush();
+        $em->persist((new DelayedAction())
+            ->setWorkflowId((int) $workflow->getId())
+            ->setTicketId((int) $ticket->getId())
+            ->setActionData(['type' => 'assign_agent', 'value' => (string) self::CUSTOMER])
+            ->setExecuteAt(new \DateTimeImmutable('-1 minute')));
+        $em->flush();
+
+        self::getContainer()->get(WorkflowEngine::class)->processDelayedActions();
+
+        $log = $em->getRepository(WorkflowLog::class)->findOneBy([], ['id' => 'DESC']);
+        self::assertSame('ticket.created', $log?->getTriggerEvent());
+        self::assertSame('failed', $log->getActionsExecuted()[0]['status']);
+        self::assertNotEmpty($log->getActionsExecuted()[0]['error']);
     }
 
     private function assigneeAfter(string $engine, string $value, ?int $before = null): int|string|null

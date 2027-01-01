@@ -10,6 +10,7 @@
 - Saved views made through `/agent/views` and the activity of a ticket split are stored under the agent's user key instead of the login name, which PostgreSQL refuses. Light agents get the light agent pages. Installs with UUID or string user keys: move existing saved views to the new key as [docs/getting-started.md](docs/getting-started.md#upgrading-from-0318-or-earlier-with-uuid-or-string-user-keys) describes.
 - Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked.
 - The workflow log shows what became of an action that waited for a delay, and the error if it failed. Before, it showed only the delay.
+- Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
 
 ## [0.3.18] - 2026-12-30
 

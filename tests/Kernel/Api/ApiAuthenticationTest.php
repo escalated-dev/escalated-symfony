@@ -102,6 +102,44 @@ final class ApiAuthenticationTest extends EscalatedWebTestCase
         self::assertCount(1, $this->json()['data']);
     }
 
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function wrongTicketFields(): iterable
+    {
+        yield 'subject as a list' => [['subject' => ['Hi']], 'subject'];
+        yield 'description as a list' => [['subject' => 'Hi', 'description' => ['x']], 'description'];
+        yield 'priority as an object' => [['subject' => 'Hi', 'priority' => ['name' => 'low']], 'priority'];
+        yield 'type as a number' => [['subject' => 'Hi', 'ticket_type' => 1], 'ticket_type'];
+        yield 'metadata as text' => [['subject' => 'Hi', 'metadata' => 'x'], 'metadata'];
+    }
+
+    /** @param array<string, mixed> $body */
+    #[DataProvider('wrongTicketFields')]
+    public function testATicketFieldOfTheWrongTypeIsRefused(array $body, string $field): void
+    {
+        $agent = $this->user('agent@example.com');
+        $this->agentProfile($agent);
+        $ticket = $this->ticket('Untouched');
+        $auth = ['HTTP_AUTHORIZATION' => 'Bearer '.$this->token($agent, ['*'])];
+
+        foreach ([['POST', ''], ['PATCH', '/'.$ticket->getReference()]] as [$method, $path]) {
+            $this->client->jsonRequest($method, '/support/api/v1/tickets'.$path, $body, $auth);
+            self::assertResponseStatusCodeSame(422, $method);
+            self::assertSame([$field], array_keys($this->json()['errors']));
+        }
+    }
+
+    public function testATicketNeedsASubject(): void
+    {
+        $agent = $this->user('agent@example.com');
+        $this->agentProfile($agent);
+
+        $this->client->jsonRequest('POST', '/support/api/v1/tickets', ['description' => 'No subject'], [
+            'HTTP_AUTHORIZATION' => 'Bearer '.$this->token($agent, ['*']),
+        ]);
+
+        self::assertResponseStatusCodeSame(422);
+    }
+
     public function testATokenWhoseOwnerIsNoLongerAnAgentIsForbidden(): void
     {
         $formerAgent = $this->user('former@example.com');

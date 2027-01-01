@@ -93,6 +93,7 @@ class TicketController extends UiController
             'departments' => $this->presenter->departments(),
             'priorities' => TicketDeskController::priorities(),
             'custom_fields' => $this->customFields?->ticketDefinitions() ?? [],
+            'attachmentsEnabled' => false, // no upload store: store() and reply() take text only
         ]);
     }
 
@@ -170,6 +171,7 @@ class TicketController extends UiController
         return $this->renderer->render('Escalated/Customer/Show', [
             'ticket' => $this->presenter->customer($ticket),
             'custom_fields' => $this->customFields?->forTicket($ticket) ?? [],
+            'attachmentsEnabled' => false, // no upload store: store() and reply() take text only
         ]);
     }
 

@@ -101,6 +101,7 @@ class TicketController extends UiController
             'priorities' => TicketDeskController::priorities(),
             'verification_url' => $this->generateUrl('escalated.guest.verification'),
             'lookup_url' => $this->generateUrl('escalated.guest.lookup'),
+            'attachmentsEnabled' => false, // no upload store: store() takes text only
         ]));
     }
 

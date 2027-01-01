@@ -337,6 +337,7 @@ final class TicketPagesTest extends EscalatedWebTestCase
 
         $page = $this->visit('/support/customer/tickets/'.$mine->getReference());
         self::assertSame('Escalated/Customer/Show', $page['component']);
+        self::assertFalse($page['props']['attachmentsEnabled'], 'the reply form offers files that are not stored');
         $t = $page['props']['ticket'];
         self::assertSame(['reference', 'subject', 'description', 'status', 'priority', 'channel', 'department', 'attachments', 'replies', 'satisfaction_rating', 'resolved_at', 'closed_at', 'created_at', 'updated_at'], array_keys($t));
         self::assertSame(['Public answer'], array_column($t['replies'], 'body'));
@@ -355,6 +356,7 @@ final class TicketPagesTest extends EscalatedWebTestCase
         self::assertSame('Escalated/Customer/Create', $page['component']);
         self::assertSame([['id' => $this->billing->getId(), 'name' => 'Billing']], $page['props']['departments']);
         self::assertSame(['low', 'medium', 'high', 'urgent', 'critical'], $page['props']['priorities']);
+        self::assertFalse($page['props']['attachmentsEnabled'], 'the form offers files that are not stored');
 
         $this->post('/support/customer/tickets', ['subject' => 'From the portal', 'description' => 'Help', 'priority' => 'high', 'department_id' => (string) $this->billing->getId(), 'ticket_type' => 'question', 'attachments' => []]);
         $ticket = static::entityManager()->getRepository(Ticket::class)->findOneBy(['subject' => 'From the portal']);

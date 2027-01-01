@@ -202,4 +202,6 @@ verified grant everywhere; guests then get a new link through lookup.
 
 ## Not covered
 
-- Attachments on guest tickets and replies: the bundle has no upload store.
+- Attachments on guest tickets and replies: the bundle has no upload store. The
+  customer and guest pages get `attachmentsEnabled: false`, so the shared forms
+  do not ask for files.

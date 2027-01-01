@@ -104,6 +104,30 @@ class TicketController extends AbstractController
         return $data;
     }
 
+    /**
+     * The first field that the ticket cannot hold, such as a list for the subject.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function wrongField(array $data): ?string
+    {
+        foreach (['subject', 'description', 'priority', 'ticket_type', 'channel', 'requester_class', 'guest_name', 'guest_email'] as $field) {
+            if (isset($data[$field]) && !\is_string($data[$field])) {
+                return $field;
+            }
+        }
+        foreach (['requester_id', 'department_id'] as $field) {
+            if (isset($data[$field]) && !\is_int($data[$field]) && !\is_string($data[$field])) {
+                return $field;
+            }
+        }
+        if (isset($data['metadata']) && !\is_array($data['metadata'])) {
+            return 'metadata';
+        }
+
+        return mb_strlen($data['subject'] ?? '') > 255 ? 'subject' : null;
+    }
+
     private function invalid(string $key, string $message = 'Invalid value.'): JsonResponse
     {
         return $this->json(['message' => $message, 'error' => $message, 'errors' => [$key => [$message]]], 422);
@@ -211,6 +235,12 @@ class TicketController extends AbstractController
             return $this->customFieldErrors($custom['errors']);
         }
         unset($data['custom_fields']);
+        if (!isset($data['subject'])) {
+            return $this->invalid('subject', 'The subject field is required.');
+        }
+        if (null !== $field = $this->wrongField($data)) {
+            return $this->invalid($field);
+        }
 
         try {
             $ticket = $this->ticketService->create($data);
@@ -241,6 +271,9 @@ class TicketController extends AbstractController
             return $this->customFieldErrors($custom['errors']);
         }
         unset($data['custom_fields']);
+        if (null !== $field = $this->wrongField($data)) {
+            return $this->invalid($field);
+        }
         $ticket = $this->ticketService->update($ticket, $data);
         $this->customFields?->saveForTicket($ticket, $custom['values']);
 

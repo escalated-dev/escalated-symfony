@@ -30,8 +30,8 @@ class TicketSubjectController extends AbstractController
             throw $this->createNotFoundException('Ticket not found.');
         }
 
-        $type = $request->request->getString('type');
-        $id = $request->request->getString('id');
+        $type = $request->getPayload()->getString('type');
+        $id = $request->getPayload()->getString('id');
         if ('' === $type || '' === $id) {
             $this->addFlash('error', 'Subject type and id are required.');
 
@@ -42,7 +42,7 @@ class TicketSubjectController extends AbstractController
 
         try {
             $this->ticketSubjectService->assertApiTypeAllowed($type);
-            $this->ticketSubjectService->attach($ticket, $type, $id, $request->request->get('role'));
+            $this->ticketSubjectService->attach($ticket, $type, $id, $request->getPayload()->get('role'));
         } catch (\InvalidArgumentException $e) {
             $this->addFlash('error', $e->getMessage());
 

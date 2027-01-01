@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Tests\Kernel\Workflow;
 
+use Escalated\Symfony\Entity\AgentProfile;
 use Escalated\Symfony\Entity\DelayedAction;
 use Escalated\Symfony\Entity\Department;
 use Escalated\Symfony\Entity\Reply;
@@ -87,6 +88,7 @@ final class WorkflowAdminTest extends EscalatedWebTestCase
         $department = $this->department();
         $stale = (new Tag())->setName('stale')->setSlug('stale');
         $em->persist($stale);
+        $em->persist((new AgentProfile())->setUserId(42));
         $em->flush();
         $ticket = $this->tickets()->create(['subject' => 'Refund please']);
         $this->tickets()->addTags($ticket, [(int) $stale->getId()]);

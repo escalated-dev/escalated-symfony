@@ -112,7 +112,7 @@ class DemoFixtures extends Fixture
     private function seedAgentProfiles(ObjectManager $manager, array $users): void
     {
         foreach ([$users['admin'], ...$users['agents']] as $u) {
-            $profile = (new AgentProfile());
+            $profile = new AgentProfile();
             $profile->setUserId($u->getId());
             $profile->setAgentType(AgentProfile::TYPE_FULL);
             $profile->setMaxTickets(25);

@@ -56,6 +56,9 @@ class SavedViewController extends AbstractController
         $this->denyAccessUnlessGranted('ESCALATED_AGENT');
 
         $data = json_decode($request->getContent(), true) ?? [];
+        if (null !== $field = $this->wrongField($data)) {
+            return $this->json(['error' => 'Invalid value.', 'errors' => [$field => ['Invalid value.']]], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
         $userId = $this->userKeys->require($this->getUser());
 
         $view = new SavedView();
@@ -92,6 +95,9 @@ class SavedViewController extends AbstractController
         }
 
         $data = json_decode($request->getContent(), true) ?? [];
+        if (null !== $field = $this->wrongField($data)) {
+            return $this->json(['error' => 'Invalid value.', 'errors' => [$field => ['Invalid value.']]], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
 
         if (isset($data['name'])) {
             $view->setName($data['name']);
@@ -152,6 +158,9 @@ class SavedViewController extends AbstractController
         $data = json_decode($request->getContent(), true) ?? [];
         $order = $data['order'] ?? [];
         $userId = $this->userKeys->require($this->getUser());
+        if (!\is_array($order) || $order !== array_filter($order, static fn ($id, $position): bool => \is_int($position) && (\is_int($id) || (\is_string($id) && ctype_digit($id))), \ARRAY_FILTER_USE_BOTH)) {
+            return $this->json(['error' => 'Invalid value.', 'errors' => ['order' => ['Invalid value.']]], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
 
         foreach ($order as $position => $viewId) {
             $view = $this->viewRepository->find($viewId);
@@ -183,5 +192,26 @@ class SavedViewController extends AbstractController
         $tickets = $this->ticketService->list($view->toQueryFilters());
 
         return $this->json(['data' => $tickets]);
+    }
+
+    /**
+     * The first field that a view cannot hold, such as a list for the name.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function wrongField(array $data): ?string
+    {
+        foreach (['name' => 255, 'sort_by' => 16, 'sort_dir' => 4, 'color' => 7, 'icon' => 32] as $field => $length) {
+            if (isset($data[$field]) && (!\is_string($data[$field]) || mb_strlen($data[$field]) > $length)) {
+                return $field;
+            }
+        }
+        foreach (['filters' => 'is_array', 'is_shared' => 'is_bool', 'is_default' => 'is_bool', 'position' => 'is_int'] as $field => $check) {
+            if (isset($data[$field]) && !$check($data[$field])) {
+                return $field;
+            }
+        }
+
+        return null;
     }
 }

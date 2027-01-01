@@ -85,7 +85,7 @@ class ChatController extends AbstractController
         }
 
         $data = json_decode($request->getContent(), true) ?? [];
-        if (empty($data['body'])) {
+        if (empty($data['body']) || !\is_string($data['body'])) {
             return $this->json(
                 ['error' => 'Message body is required.'],
                 Response::HTTP_UNPROCESSABLE_ENTITY

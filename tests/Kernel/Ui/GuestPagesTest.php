@@ -49,6 +49,7 @@ final class GuestPagesTest extends EscalatedWebTestCase
             'priorities' => ['low', 'medium', 'high', 'urgent', 'critical'],
             'verification_url' => '/support/guest/verification',
             'lookup_url' => '/support/guest/lookup',
+            'attachmentsEnabled' => false,
         ], $page['props']);
         self::assertStringContainsString('no-store', (string) $this->client->getResponse()->headers->get('Cache-Control'));
     }

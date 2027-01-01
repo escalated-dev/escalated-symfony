@@ -320,6 +320,18 @@ Earlier releases shipped one migration as `Escalated\Symfony\Migrations\Version2
 - **You created the tables some other way** (`doctrine:schema:update`, as the Docker demo used to). Record each already-applied bundle version with `doctrine:migrations:version 'Escalated\Symfony\Migrations\Version…' --add` before running `migrate`.
 - **You mapped `Escalated\Symfony\Migrations` to `vendor/escalated-dev/escalated-symfony/migrations` yourself.** You can remove that entry; it is now redundant.
 
+#### Upgrading from 0.3.18 or earlier with UUID or string user keys
+
+Agents' saved views were stored under the login name (`getUserIdentifier()`), and are now stored under the user's primary key. If the two differ in your app, agents no longer see the private views they made until you move them to the new key. Back up the table, then run this once, with your own user table, key and login columns:
+
+```sql
+UPDATE escalated_saved_views
+SET user_id = (SELECT u.id FROM app_user u WHERE u.email = escalated_saved_views.user_id)
+WHERE user_id IN (SELECT email FROM app_user);
+```
+
+Views that already hold a key are left alone, so it is safe to run again. The subquery must return the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL. Installs with integer keys need nothing.
+
 ### 4. Set up security
 
 Escalated stores your users by primary key, so the user your firewall signs in must be a **Doctrine entity implementing `Symfony\Component\Security\Core\User\UserInterface`**, and `escalated.user_class` must name that class. If it is not, the first staff action fails with a `HostUserNotConfiguredException` that says what to change.

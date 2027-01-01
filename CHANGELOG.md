@@ -9,6 +9,7 @@
 - A new install with `ESCALATED_USER_KEY_TYPE` set to `uuid`, `string` or `bigint` gets user columns of that type, and `doctrine:schema:validate` passes. Most were created as integers. Existing installs: run `doctrine:migrations:diff` if `schema:validate` reports a difference.
 - Saved views made through `/agent/views` and the activity of a ticket split are stored under the agent's user key instead of the login name, which PostgreSQL refuses. Light agents get the light agent pages.
 - Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked.
+- The workflow log shows what became of an action that waited for a delay, and the error if it failed. Before, it showed only the delay.
 
 ## [0.3.18] - 2026-12-30
 

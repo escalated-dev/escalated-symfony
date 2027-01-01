@@ -149,15 +149,40 @@ class WorkflowEngine
                     continue;
                 }
                 $actionData = \is_string($delayed['action_data']) ? json_decode($delayed['action_data'], true) : $delayed['action_data'];
-                $this->executeSingleAction($actionData, $ticket, (int) $delayed['workflow_id']);
+                $startedAt = new \DateTimeImmutable();
+                $error = null;
+                $result = $this->executeSingleAction($actionData, $ticket, (int) $delayed['workflow_id'], $error);
                 $this->em->getConnection()->executeStatement(
                     $this->sql('UPDATE escalated_delayed_actions SET executed = ? WHERE id = ?'),
                     [true, $delayed['id']],
                     [Types::BOOLEAN, Types::INTEGER],
                 );
+                $this->logDelayed(
+                    (int) $delayed['workflow_id'],
+                    $ticket,
+                    $this->detail((string) ($actionData['type'] ?? ''), $result, $error),
+                    $startedAt,
+                );
             } catch (\Throwable $e) {
                 // Log and continue
             }
+        }
+    }
+
+    /**
+     * The run that scheduled the action logged only its delay, so the outcome
+     * gets a row of its own. A workflow deleted since has no log to write to.
+     *
+     * @param array<string, string> $detail
+     */
+    private function logDelayed(int $workflowId, Ticket $ticket, array $detail, \DateTimeImmutable $startedAt): void
+    {
+        $event = $this->em->getConnection()->fetchOne(
+            $this->sql('SELECT trigger_event FROM escalated_workflows WHERE id = ?'),
+            [$workflowId],
+        );
+        if (false !== $event) {
+            $this->logExecution($workflowId, (int) $ticket->getId(), (string) $event, true, [$detail], null, $startedAt);
         }
     }
 

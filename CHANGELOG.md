@@ -7,7 +7,7 @@
 - Automations, escalation rules and workflows assign tickets to staff only, as the ticket pages do. An action that names someone else changes nothing: the workflow log shows it as failed, and automations and escalation rules log a warning.
 - The widget's ticket and reply endpoints and the rating endpoint answer 422 when a field is not text or a number, or the subject or name is too long. They answered 500, or stored a rating of 1.
 - A new install with `ESCALATED_USER_KEY_TYPE` set to `uuid`, `string` or `bigint` gets user columns of that type, and `doctrine:schema:validate` passes. Most were created as integers. Existing installs: run `doctrine:migrations:diff` if `schema:validate` reports a difference.
-- Saved views made through `/agent/views` and the activity of a ticket split are stored under the agent's user key instead of the login name, which PostgreSQL refuses. Light agents get the light agent pages.
+- Saved views made through `/agent/views` and the activity of a ticket split are stored under the agent's user key instead of the login name, which PostgreSQL refuses. Light agents get the light agent pages. Installs with UUID or string user keys: move existing saved views to the new key as [docs/getting-started.md](docs/getting-started.md#upgrading-from-0318-or-earlier-with-uuid-or-string-user-keys) describes.
 - Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked.
 - The workflow log shows what became of an action that waited for a delay, and the error if it failed. Before, it showed only the delay.
 

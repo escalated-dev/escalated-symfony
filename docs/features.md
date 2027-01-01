@@ -7,7 +7,7 @@
 - **Agent dashboard** — Ticket queue with filters, internal notes, canned responses
 - **Customer portal** — Self-service ticket creation, replies, and status tracking
 - **Admin panel** — Manage departments, SLA policies, tags, and view reports
-- **File attachments** — Drag-and-drop uploads with configurable storage and size limits
+- **File attachments** — Ticket pages list files from imports, and from inbound email once your app stores them (`AttachmentDownloader`). The ticket and reply forms take text only
 - **Activity timeline** — Full audit log of every action on every ticket
 - **Email notifications** — Configurable per-event notifications
 - **Department routing** — Organize agents into departments with auto-assignment

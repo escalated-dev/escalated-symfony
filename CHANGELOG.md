@@ -12,7 +12,7 @@
 - The workflow log shows what became of an action that waited for a delay, and the error if it failed. Before, it showed only the delay.
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
 - Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type. They answered 500.
-- The customer and guest ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs the `@escalated-dev/escalated` release after 0.12.16; older ones ignore the setting.
+- The customer, guest and admin ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs the `@escalated-dev/escalated` release after 0.12.16; older ones ignore the setting.
 
 ## [0.3.18] - 2026-12-30
 

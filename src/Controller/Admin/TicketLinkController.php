@@ -55,8 +55,8 @@ class TicketLinkController extends AbstractController
         $this->denyAccessUnlessGranted('ESCALATED_ADMIN');
 
         $ticket = $this->requireTicket($reference);
-        $targetReference = (string) $request->request->get('target_reference');
-        $linkType = (string) $request->request->get('link_type');
+        $targetReference = (string) $request->getPayload()->get('target_reference');
+        $linkType = (string) $request->getPayload()->get('link_type');
 
         $target = $this->ticketService->find($targetReference);
         if (null === $target) {

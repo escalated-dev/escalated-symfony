@@ -55,9 +55,9 @@ class SideConversationController extends AbstractController
         try {
             $this->sideConversations->create(
                 $ticket,
-                (string) $request->request->get('subject'),
-                (string) $request->request->get('channel'),
-                (string) $request->request->get('body'),
+                (string) $request->getPayload()->get('subject'),
+                (string) $request->getPayload()->get('channel'),
+                (string) $request->getPayload()->get('body'),
                 null !== $user ? $user->getUserIdentifier() : null,
             );
         } catch (\InvalidArgumentException $e) {
@@ -83,7 +83,7 @@ class SideConversationController extends AbstractController
         try {
             $this->sideConversations->addReply(
                 $conversation,
-                (string) $request->request->get('body'),
+                (string) $request->getPayload()->get('body'),
                 null !== $user ? $user->getUserIdentifier() : null,
             );
         } catch (\InvalidArgumentException $e) {

@@ -36,13 +36,13 @@ class TicketSplitController extends AbstractController
             throw $this->createNotFoundException('Ticket not found.');
         }
 
-        $replyId = (int) $request->request->get('reply_id');
+        $replyId = (int) $request->getPayload()->get('reply_id');
         $reply = $this->em->getRepository(Reply::class)->findOneBy(['id' => $replyId]);
         if (null === $reply) {
             throw $this->createNotFoundException('Reply not found.');
         }
 
-        $subject = $request->request->get('subject');
+        $subject = $request->getPayload()->get('subject');
         $overrides = [];
         if (null !== $subject && '' !== $subject) {
             $overrides['subject'] = $subject;

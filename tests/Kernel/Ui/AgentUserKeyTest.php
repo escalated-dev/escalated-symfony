@@ -58,6 +58,37 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         self::assertResponseStatusCodeSame(204);
     }
 
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function wrongViewFields(): iterable
+    {
+        yield 'name as a list' => [['name' => ['Mine']]];
+        yield 'filters as text' => [['filters' => 'open']];
+        yield 'sort column as a list' => [['sort_by' => ['created_at']]];
+        yield 'shared as a list' => [['is_shared' => ['yes']]];
+        yield 'colour too long' => [['color' => '#00000000']];
+    }
+
+    /** @param array<string, mixed> $body */
+    #[\PHPUnit\Framework\Attributes\DataProvider('wrongViewFields')]
+    public function testASavedViewFieldOfTheWrongTypeIsRefused(array $body): void
+    {
+        $this->client->jsonRequest('POST', '/support/agent/views', $body);
+        self::assertResponseStatusCodeSame(422);
+
+        $this->client->jsonRequest('POST', '/support/agent/views', ['name' => 'Mine']);
+        $id = $this->json()['data']['id'];
+        $this->client->jsonRequest('PATCH', '/support/agent/views/'.$id, $body);
+        self::assertResponseStatusCodeSame(422);
+    }
+
+    public function testASavedViewOrderThatIsNotAListOfIdsIsRefused(): void
+    {
+        foreach (['1', [[1]], ['first' => 1]] as $order) {
+            $this->client->jsonRequest('POST', '/support/agent/views/reorder', ['order' => $order]);
+            self::assertResponseStatusCodeSame(422);
+        }
+    }
+
     public function testASplitIsRecordedAsTheAgentsWork(): void
     {
         $em = static::entityManager();

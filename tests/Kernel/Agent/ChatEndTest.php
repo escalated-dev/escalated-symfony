@@ -150,6 +150,17 @@ final class ChatEndTest extends EscalatedWebTestCase
         return $ticket;
     }
 
+    public function testAMessageThatIsNotTextIsRefused(): void
+    {
+        $agent = $this->agent('agent@example.com');
+        $session = $this->chat($agent);
+        $this->client->loginUser($agent);
+
+        $this->client->jsonRequest('POST', '/support/agent/chat/sessions/'.$session->getTicket()->getId().'/message', ['body' => ['Hi']]);
+
+        self::assertResponseStatusCodeSame(422);
+    }
+
     private function chat(TestUser $agent, string $status = ChatSession::STATUS_ACTIVE): ChatSession
     {
         $ticket = $this->ticket()->setAssignedTo($agent->getId());

@@ -201,6 +201,21 @@ final class ApiAuthenticationTest extends EscalatedWebTestCase
         self::assertSame(0, static::entityManager()->getRepository(SatisfactionRating::class)->count([]));
     }
 
+    public function testARatingCommentThatIsNotTextIsRefusedAndCanBeSentAgain(): void
+    {
+        $customer = $this->user('rater@example.com');
+        $ticket = $this->ticket('Resolved for the requester', Ticket::STATUS_RESOLVED, $customer);
+        $path = '/support/api/v1/tickets/'.$ticket->getReference().'/rating';
+
+        $this->client->loginUser($customer);
+        $this->client->jsonRequest('POST', $path, ['rating' => 4, 'comment' => ['helpful']]);
+        self::assertResponseStatusCodeSame(422);
+
+        $this->client->jsonRequest('POST', $path, ['rating' => 4, 'comment' => 'helpful']);
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame('helpful', $this->json()['data']['comment']);
+    }
+
     public function testACustomerCannotRateSomebodyElsesTicket(): void
     {
         $owner = $this->user('owner@example.com');

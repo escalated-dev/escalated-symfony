@@ -63,6 +63,12 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
     {
         yield 'name as a list' => [['name' => ['Mine']]];
         yield 'filters as text' => [['filters' => 'open']];
+        yield 'department that is not an id' => [['filters' => ['department_id' => 'billing']]];
+        yield 'department as a list' => [['filters' => ['department_id' => [1]]]];
+        yield 'assignee no user can have' => [['filters' => ['assigned_to' => 'agent@example.com']]];
+        yield 'status as a list' => [['filters' => ['status' => ['open']]]];
+        yield 'open that is not yes or no' => [['filters' => ['open' => 'maybe']]];
+        yield 'hours out of range' => [['filters' => ['updated_within_hours' => 99999]]];
         yield 'sort column as a list' => [['sort_by' => ['created_at']]];
         yield 'shared as a list' => [['is_shared' => ['yes']]];
         yield 'colour too long' => [['color' => '#00000000']];
@@ -79,6 +85,14 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         $id = $this->json()['data']['id'];
         $this->client->jsonRequest('PATCH', '/support/agent/views/'.$id, $body);
         self::assertResponseStatusCodeSame(422);
+    }
+
+    public function testASavedViewKeepsFiltersTheListUnderstands(): void
+    {
+        $filters = ['status' => 'open', 'priority' => '', 'department_id' => '3', 'assigned_to' => 'me', 'open' => false, 'unassigned' => 1, 'updated_within_hours' => 24, 'search' => 'printer', 'sort_by' => 'created_at', 'ticket_type' => null, 'tags' => ['vip', 'eu']];
+        $this->client->jsonRequest('POST', '/support/agent/views', ['name' => 'Mine', 'filters' => $filters]);
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame($filters, static::entityManager()->find(SavedView::class, $this->json()['data']['id'])?->getFilters());
     }
 
     public function testASavedViewBodyThatIsNotAnObjectIsRefused(): void

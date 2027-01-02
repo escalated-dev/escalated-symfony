@@ -13,6 +13,7 @@
 - The workflow log marks a run as failed, with the error, when one of its actions failed. Before, the run showed as a success.
 - The workflow log shows what became of an action that waited for a delay, under the event that started it, and marks the run as failed with the error if it failed. Before, it showed only the delay.
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
+- A saved view with a filter value the ticket list cannot apply, such as a department that is not an id, is refused with 422. One that is already stored no longer makes the agent's ticket list fail on PostgreSQL: the value is ignored.
 - Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type or the body of a view is not a JSON object. They answered 500, or saved a view with default values.
 - The customer, guest and admin ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs the `@escalated-dev/escalated` release after 0.12.16; older ones ignore the setting.
 

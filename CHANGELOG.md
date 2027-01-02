@@ -10,6 +10,7 @@
 - A new install with `ESCALATED_USER_KEY_TYPE` set to `uuid`, `string` or `bigint` gets user columns of that type, and `doctrine:schema:validate` passes. Most were created as integers. Existing installs: run `doctrine:migrations:diff` if `schema:validate` reports a difference.
 - Saved views made through `/agent/views` and the activity of a ticket split are stored under the agent's user key instead of the login name, which PostgreSQL refuses. Light agents get the light agent pages. Installs with UUID or string user keys: move existing saved views to the new key as [docs/getting-started.md](docs/getting-started.md#upgrading-from-0318-or-earlier-with-uuid-or-string-user-keys) describes.
 - Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked. Numbers are read as text, as in a form, and a list is refused with 400.
+- The workflow log marks a run as failed, with the error, when one of its actions failed. Before, the run showed as a success.
 - The workflow log shows what became of an action that waited for a delay, under the event that started it, and marks the run as failed with the error if it failed. Before, it showed only the delay.
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
 - Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type or a view's JSON is not an object. They answered 500.

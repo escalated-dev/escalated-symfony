@@ -77,6 +77,7 @@ final class GuestPagesTest extends EscalatedWebTestCase
         $page = $this->visit($location);
         self::assertSame('Escalated/Guest/Show', $page['component']);
         self::assertSame($token, $page['props']['token']);
+        self::assertFalse($page['props']['attachmentsEnabled'] ?? null, 'the reply form offers files that are not stored');
         $t = $page['props']['ticket'];
         self::assertSame(['reference', 'subject', 'description', 'status', 'priority', 'channel', 'department', 'attachments', 'replies', 'satisfaction_rating', 'resolved_at', 'closed_at', 'created_at', 'updated_at', 'guest_access_expires_at'], array_keys($t));
         self::assertSame(['We are on it'], array_column($t['replies'], 'body'));

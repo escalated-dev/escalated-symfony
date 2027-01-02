@@ -184,6 +184,7 @@ class TicketController extends UiController
         return $this->private($this->renderer->render('Escalated/Guest/Show', [
             'ticket' => $this->presenter->customer($ticket, true),
             'token' => $token,
+            'attachmentsEnabled' => false, // no upload store: reply() takes text only
         ]));
     }
 

@@ -58,6 +58,27 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         self::assertResponseStatusCodeSame(204);
     }
 
+    public function testTheDocumentedUpgradeMovesViewsStoredUnderTheLoginName(): void
+    {
+        $docs = (string) file_get_contents(\dirname(__DIR__, 3).'/docs/getting-started.md');
+        self::assertSame(1, preg_match('/^#### Upgrading saved views.*?```sql\R(SELECT.*?)```.*?```sql\R(UPDATE.*?)```/ms', $docs, $sql));
+        [$check, $update] = str_replace('app_user', 'test_users', \array_slice($sql, 1));
+        $em = static::entityManager();
+        $em->persist($view = (new SavedView())->setName('Old')->setUserId((int) $this->agent->getId()));
+        $em->persist((new SavedView())->setName('New')->setUserId((int) $this->agent->getId()));
+        $em->flush();
+        // SQLite keeps text in an integer column.
+        $em->getConnection()->update('escalated_saved_views', ['user_id' => 'agent@example.com'], ['id' => $view->getId()]);
+        $em->clear();
+
+        self::assertSame([], $em->getConnection()->fetchAllAssociative($check));
+        self::assertSame(1, $em->getConnection()->executeStatement($update));
+        self::assertSame(0, $em->getConnection()->executeStatement($update));
+
+        $this->client->jsonRequest('GET', '/support/agent/views');
+        self::assertSame(['New', 'Old'], array_column($this->json()['data'], 'name'));
+    }
+
     /** @return iterable<string, array{array<string, mixed>}> */
     public static function wrongViewFields(): iterable
     {

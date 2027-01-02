@@ -42,9 +42,9 @@ class TicketSplitController extends AbstractController
             throw $this->createNotFoundException('Reply not found.');
         }
 
-        $subject = $request->getPayload()->get('subject');
+        $subject = $request->getPayload()->getString('subject');
         $overrides = [];
-        if (null !== $subject && '' !== $subject) {
+        if ('' !== $subject) {
             $overrides['subject'] = $subject;
         }
 

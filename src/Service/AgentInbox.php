@@ -231,7 +231,7 @@ class AgentInbox
             $views[] = [
                 'id' => (int) $view->getId(),
                 'name' => $view->getName(),
-                'filters' => $this->normaliseFilters($view->getFilters(), $me),
+                'filters' => TicketListFilters::usable($this->normaliseFilters($view->getFilters(), $me)),
             ];
         }
 

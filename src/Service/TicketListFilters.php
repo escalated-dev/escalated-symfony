@@ -63,6 +63,37 @@ final class TicketListFilters
         return $errors;
     }
 
+    /**
+     * The filters without the values that the list cannot apply, such as a
+     * department that is not an id. PostgreSQL refuses a query with one.
+     *
+     * @param array<string, mixed> $filters
+     *
+     * @return array<string, mixed>
+     */
+    public static function usable(array $filters): array
+    {
+        return array_filter(
+            $filters,
+            static fn (mixed $value, int|string $key): bool => null === $value || '' === $value || self::isUsable((string) $key, $value),
+            \ARRAY_FILTER_USE_BOTH,
+        );
+    }
+
+    private static function isUsable(string $key, mixed $value): bool
+    {
+        return match ($key) {
+            'status', 'priority', 'ticket_type', 'sort_by', 'sort_dir' => \is_string($value),
+            'assigned_to' => 'me' === $value || UserKeyResolver::isKey($value),
+            'department_id' => (\is_int($value) || \is_string($value))
+                && false !== filter_var($value, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 2147483647]]),
+            'open', 'sla_at_risk', 'resolved_today' => \is_bool($value) || [] === self::errors([$key => $value]),
+            'updated_within_hours' => [] === self::errors([$key => $value]),
+            'search', 'assigned', 'unassigned', 'following', 'snoozed', 'include_snoozed' => \is_scalar($value),
+            default => \is_scalar($value) || (\is_array($value) && $value === array_filter($value, \is_scalar(...))),
+        };
+    }
+
     /** `1`, `true`, `on` or `yes`, as escalated-laravel's boolean filters read. */
     public static function flag(array $filters, string $key): bool
     {
@@ -79,6 +110,10 @@ final class TicketListFilters
      */
     public function query(array $filters, int|string|null $me): QueryBuilder
     {
+        $filters = self::usable($filters);
+        if ('me' === ($filters['assigned_to'] ?? null)) {
+            $filters['assigned_to'] = $me;
+        }
         $base = array_intersect_key($filters, array_flip(self::REPOSITORY_FILTERS));
         $base = array_filter($base, static fn (mixed $v): bool => \is_scalar($v) && '' !== (string) $v);
         if (isset($filters['sort_by']) && \is_string($filters['sort_by'])) {

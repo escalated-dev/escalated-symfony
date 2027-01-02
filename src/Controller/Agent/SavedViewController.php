@@ -10,7 +10,6 @@ use Escalated\Symfony\Repository\SavedViewRepository;
 use Escalated\Symfony\Security\UserKeyResolver;
 use Escalated\Symfony\Service\AgentInbox;
 use Escalated\Symfony\Service\TicketListFilters;
-use Escalated\Symfony\Service\TicketService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -22,10 +21,10 @@ class SavedViewController extends AbstractController
 {
     public function __construct(
         private readonly SavedViewRepository $viewRepository,
-        private readonly TicketService $ticketService,
         private readonly EntityManagerInterface $em,
         private readonly UserKeyResolver $userKeys,
         private readonly AgentInbox $inbox,
+        private readonly TicketListFilters $listFilters,
     ) {
     }
 
@@ -192,7 +191,7 @@ class SavedViewController extends AbstractController
             return $this->json(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
         }
 
-        $tickets = $this->ticketService->list(TicketListFilters::usable($this->inbox->normaliseFilters($view->toQueryFilters(), $userId)));
+        $tickets = $this->listFilters->query($this->inbox->normaliseFilters($view->toQueryFilters(), $userId), $userId)->getQuery()->getResult();
 
         return $this->json(['data' => $tickets]);
     }

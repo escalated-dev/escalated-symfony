@@ -99,6 +99,19 @@ class UserKeyResolver
     }
 
     /**
+     * Whether a submitted or stored value is a user key as the host writes it.
+     */
+    public static function isKey(mixed $value): bool
+    {
+        if ((!\is_int($value) && !\is_string($value)) || '' === $value) {
+            return false;
+        }
+        $key = self::normalize($value);
+
+        return null !== $key && self::isPossible($key) && (string) $key === (string) $value;
+    }
+
+    /**
      * Whether a normalized key can be one of the host's: PostgreSQL refuses to
      * compare an integer column with anything else, and Doctrine's UUID and
      * ULID types throw on a value that is neither.

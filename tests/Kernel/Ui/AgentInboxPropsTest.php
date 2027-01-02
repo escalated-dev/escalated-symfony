@@ -91,6 +91,45 @@ final class AgentInboxPropsTest extends EscalatedWebTestCase
         self::assertSame(4, $views['recently_updated']['count']);
     }
 
+    public function testAStoredViewWithUnusableFiltersStillListsTickets(): void
+    {
+        $this->boot();
+        $me = (int) $this->agent->getId();
+        $this->ticket(['priority' => 'urgent']);
+        $this->ticket(['assigned_to' => $me]);
+        $bad = [
+            ['department_id' => 'billing'],
+            ['department_id' => true],
+            ['department_id' => 99999999999],
+            ['assigned_to' => 'agent@example.com'],
+            ['assigned_to' => '1e1'],
+            ['status' => [['open']]],
+            ['unassigned' => [1]],
+            ['sort_dir' => ['asc'], 'sort_by' => 5],
+            ['updated_within_hours' => '99999999999999999999'],
+            ['tags' => [['vip']]],
+        ];
+        $ids = [];
+        foreach ($bad as $position => $filters) {
+            $ids[] = $this->view($me, 'Broken', $filters, $position)->getId();
+        }
+        $mixed = $this->view($me, 'Urgent', ['department_id' => 'billing', 'priority' => 'urgent'], 20)->getId();
+        $mine = $this->view($me, 'Mine', ['assigned_to' => 'me'], 21)->getId();
+
+        $counts = array_column($this->visit('/support/agent/tickets')['props']['inbox']['views'], 'count', 'id');
+        foreach ($ids as $index => $id) {
+            self::assertSame(2, $counts[$id], (string) json_encode($bad[$index]));
+            $this->visit('/support/agent/tickets?view='.$id);
+            $this->client->jsonRequest('GET', '/support/agent/views/'.$id.'/tickets');
+            self::assertResponseIsSuccessful();
+            self::assertCount(2, json_decode((string) $this->client->getResponse()->getContent(), true)['data']);
+        }
+        self::assertSame(1, $counts[$mixed]);
+        self::assertSame(1, $counts[$mine]);
+        $this->client->jsonRequest('GET', '/support/agent/views/'.$mine.'/tickets');
+        self::assertCount(1, json_decode((string) $this->client->getResponse()->getContent(), true)['data']);
+    }
+
     public static function queries(): iterable
     {
         yield 'mine' => ['?assigned_to={me}', 'mine', 'My inbox', [1, 1, 0, 1]];

@@ -82,11 +82,14 @@ final class TicketListFilters
 
     private static function isUsable(string $key, mixed $value): bool
     {
+        // `007` is the id 7.
+        $id = \is_string($value) && ctype_digit($value) ? (ltrim($value, '0') ?: '0') : $value;
+
         return match ($key) {
             'status', 'priority', 'ticket_type', 'sort_by', 'sort_dir' => \is_string($value),
-            'assigned_to' => 'me' === $value || UserKeyResolver::isKey($value),
-            'department_id' => (\is_int($value) || \is_string($value))
-                && false !== filter_var($value, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 2147483647]]),
+            'assigned_to' => 'me' === $value || UserKeyResolver::isKey($value) || UserKeyResolver::isKey($id),
+            'department_id' => (\is_int($id) || \is_string($id))
+                && false !== filter_var($id, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 2147483647]]),
             'open', 'sla_at_risk', 'resolved_today' => \is_bool($value) || [] === self::errors([$key => $value]),
             'updated_within_hours' => [] === self::errors([$key => $value]),
             'search', 'assigned', 'unassigned', 'following', 'snoozed', 'include_snoozed' => \is_scalar($value),

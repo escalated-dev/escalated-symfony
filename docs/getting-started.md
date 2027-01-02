@@ -341,11 +341,11 @@ The update leaves the views this lists as they are, because the value does not s
 ```sql
 UPDATE escalated_saved_views
 SET user_id = (SELECT u.id FROM app_user u WHERE u.email = escalated_saved_views.user_id)
-WHERE user_id IN (SELECT email FROM app_user)
+WHERE (SELECT COUNT(*) FROM app_user u WHERE u.email = escalated_saved_views.user_id) = 1
   AND user_id NOT IN (SELECT id FROM app_user);
 ```
 
-Views that already hold a key are left alone, so the update is safe to run again. Everywhere these statements read `id` from `app_user`, they must read the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL. If `user_id` is an integer column on PostgreSQL or MySQL, compare it with the login as text: write `CAST(v.user_id AS text)` on PostgreSQL or `CAST(v.user_id AS CHAR)` on MySQL where a statement compares it with `email`, and the same for `escalated_saved_views.user_id` in the update.
+Views that already hold a key are left alone, so the update is safe to run again. So are views that match more than one login, which happens in an integer column with logins such as `0777` and `777`: set those by hand. Everywhere these statements read `id` from `app_user`, they must read the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL. If `user_id` is an integer column on PostgreSQL or MySQL, compare it with the login as text: write `CAST(v.user_id AS text)` on PostgreSQL or `CAST(v.user_id AS CHAR)` on MySQL where a statement compares it with `email`, and the same for `escalated_saved_views.user_id` in the update.
 
 ### 4. Set up security
 

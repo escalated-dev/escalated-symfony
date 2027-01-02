@@ -72,6 +72,10 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         $em->persist((new SavedView())->setName('New')->setUserId((int) $this->agent->getId()));
         $em->persist($other = new TestUser('1234'));
         $em->persist($numeric = (new SavedView())->setName('Numeric login')->setUserId(1234));
+        // In an integer column these two logins are the same number.
+        $em->persist(new TestUser('0777'));
+        $em->persist(new TestUser('777'));
+        $em->persist($unclear = (new SavedView())->setName('Two logins')->setUserId(777));
         $em->flush();
         $em->getConnection()->update('escalated_saved_views', ['user_id' => 'agent@example.com'], ['id' => $view->getId()]);
         $em->clear();
@@ -80,6 +84,7 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         self::assertSame(2, $em->getConnection()->executeStatement($update));
         self::assertSame(0, $em->getConnection()->executeStatement($update));
         self::assertSame($other->getId(), $em->find(SavedView::class, $numeric->getId())?->getUserId());
+        self::assertSame(777, $em->find(SavedView::class, $unclear->getId())?->getUserId());
 
         $this->client->jsonRequest('GET', '/support/agent/views');
         self::assertSame(['New', 'Old'], array_column($this->json()['data'], 'name'));

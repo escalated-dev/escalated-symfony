@@ -322,15 +322,28 @@ Earlier releases shipped one migration as `Escalated\Symfony\Migrations\Version2
 
 #### Upgrading from 0.3.18 or earlier with UUID or string user keys
 
-Agents' saved views were stored under the login name (`getUserIdentifier()`), and are now stored under the user's primary key. If the two differ in your app, agents no longer see the private views they made until you move them to the new key. Back up the table, then run this once, with your own user table, key and login columns:
+Agents' saved views were stored under the login name (`getUserIdentifier()`), and are now stored under the user's primary key. If the two differ in your app, agents no longer see the private views they made until you move them to the new key. Back up the table. Use your own user table, key and login columns in the statements below.
+
+First check that no stored value is the key of one user and the login of another:
+
+```sql
+SELECT v.id, v.user_id
+FROM escalated_saved_views v
+JOIN app_user k ON k.id = v.user_id
+JOIN app_user u ON u.email = v.user_id
+WHERE u.id <> k.id;
+```
+
+The update leaves the views this lists as they are, because the value does not say whose they are. Note them now and, if needed, set their `user_id` by hand afterwards. Then move the others:
 
 ```sql
 UPDATE escalated_saved_views
 SET user_id = (SELECT u.id FROM app_user u WHERE u.email = escalated_saved_views.user_id)
-WHERE user_id IN (SELECT email FROM app_user);
+WHERE user_id IN (SELECT email FROM app_user)
+  AND user_id NOT IN (SELECT id FROM app_user);
 ```
 
-Views that already hold a key are left alone, so it is safe to run again. The subquery must return the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL. Installs with integer keys need nothing.
+Views that already hold a key are left alone, so the update is safe to run again. Everywhere these statements read `id` from `app_user`, they must read the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL. Installs with integer keys need nothing.
 
 ### 4. Set up security
 

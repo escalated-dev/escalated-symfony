@@ -82,6 +82,19 @@ final class JsonTicketActionsTest extends EscalatedWebTestCase
         self::assertNull($em->getRepository(TicketSubjectLink::class)->findOneBy(['subjectId' => '6'])?->getRole());
     }
 
+    public function testIdsThatAreNotIdsAreRefused(): void
+    {
+        $em = static::entityManager();
+        foreach ([true, $this->replyId + 0.9, (string) ($this->replyId + 0.9), 0, 'first', 99999999999, null] as $id) {
+            $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/split', ['reply_id' => $id]);
+            self::assertResponseStatusCodeSame(422, (string) json_encode($id));
+        }
+        self::assertSame(2, $em->getRepository(Ticket::class)->count([]));
+
+        $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/subjects', ['type' => 'order', 'id' => true]);
+        self::assertSame(0, $em->getRepository(TicketSubjectLink::class)->count([]));
+    }
+
     public function testListsAndBodiesThatAreNotAnObjectAreRefused(): void
     {
         $fields = [

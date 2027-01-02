@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.19] - 2027-01-01
+
 ### Fixed
 
 - Tickets can be assigned, and API tokens given, to staff with a ULID key when `ESCALATED_USER_KEY_TYPE` is `uuid`. The staff check refused them. A key that the host's own key column cannot hold, such as a ULID in a native UUID column on PostgreSQL, counts as no such user.
@@ -16,7 +18,7 @@
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
 - A saved view with a filter value the ticket list cannot apply, such as a department that is not an id, is refused with 422. One that is already stored no longer makes the agent's ticket list fail on PostgreSQL: the value is ignored.
 - Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type or the body of a view is not a JSON object. They answered 500, or saved a view with default values.
-- The customer, guest and admin ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs the `@escalated-dev/escalated` release after 0.12.16; older ones ignore the setting.
+- The customer, guest and admin ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs `@escalated-dev/escalated` 0.12.17 or later; older versions ignore the setting.
 
 ## [0.3.18] - 2026-12-30
 

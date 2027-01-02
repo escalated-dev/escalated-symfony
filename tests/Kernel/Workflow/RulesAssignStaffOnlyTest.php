@@ -90,6 +90,8 @@ final class RulesAssignStaffOnlyTest extends EscalatedKernelTestCase
         $log = self::entityManager()->getRepository(WorkflowLog::class)->findOneBy([]);
         self::assertNotNull($log);
         self::assertStringContainsString('failed', (string) json_encode($log->getActionsExecuted()));
+        self::assertSame('failed', $log->toArray()['status']);
+        self::assertSame($log->getActionsExecuted()[0]['error'], $log->toArray()['error_message']);
     }
 
     public function testTheWorkflowLogSaysTheDelayedAssignmentFailed(): void

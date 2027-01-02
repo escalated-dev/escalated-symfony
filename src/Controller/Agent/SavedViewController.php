@@ -55,7 +55,7 @@ class SavedViewController extends AbstractController
     {
         $this->denyAccessUnlessGranted('ESCALATED_AGENT');
 
-        $data = json_decode($request->getContent(), true) ?? [];
+        $data = $this->body($request);
         if (null !== $field = $this->wrongField($data)) {
             return $this->json(['error' => 'Invalid value.', 'errors' => [$field => ['Invalid value.']]], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
@@ -94,7 +94,7 @@ class SavedViewController extends AbstractController
             return $this->json(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
         }
 
-        $data = json_decode($request->getContent(), true) ?? [];
+        $data = $this->body($request);
         if (null !== $field = $this->wrongField($data)) {
             return $this->json(['error' => 'Invalid value.', 'errors' => [$field => ['Invalid value.']]], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
@@ -195,12 +195,26 @@ class SavedViewController extends AbstractController
     }
 
     /**
+     * The fields of a JSON object, or null for any other body.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function body(Request $request): ?array
+    {
+        $json = (string) $request->getContent();
+
+        return json_decode($json) instanceof \stdClass ? json_decode($json, true) : null;
+    }
+
+    /**
      * The first field that a view cannot hold, such as a list for the name,
      * or `body` when the JSON is not an object.
+     *
+     * @param array<string, mixed>|null $data
      */
-    private function wrongField(mixed $data): ?string
+    private function wrongField(?array $data): ?string
     {
-        if (!\is_array($data)) {
+        if (null === $data) {
             return 'body';
         }
         foreach (['name' => 255, 'sort_by' => 16, 'sort_dir' => 4, 'color' => 7, 'icon' => 32] as $field => $length) {

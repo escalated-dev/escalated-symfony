@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Security;
 
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Types\BigIntType;
 use Doctrine\DBAL\Types\ConversionException;
 use Doctrine\DBAL\Types\GuidType;
@@ -11,6 +12,7 @@ use Doctrine\DBAL\Types\IntegerType;
 use Doctrine\DBAL\Types\SmallIntType;
 use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Contract\TicketAccessUserResolverInterface;
 use Escalated\Symfony\Contract\TicketAccountResolverInterface;
@@ -299,7 +301,7 @@ final class TicketAccess implements ResetInterface
         // Scalar hydration is not used: host identities may implement custom role logic.
         $metadata = $manager->getClassMetadata($this->userClass);
         $field = $metadata->getSingleIdentifierFieldName();
-        if ($manager instanceof EntityManagerInterface && !self::columnCanHold($manager, (string) $metadata->getTypeOfField($field), $id)) {
+        if ($manager instanceof EntityManagerInterface && $metadata instanceof ClassMetadata && !self::columnCanHold($manager, $metadata, $field, $id)) {
             return null;
         }
         $user = $manager->getRepository($this->userClass)->findOneBy([$field => $id]);
@@ -313,30 +315,40 @@ final class TicketAccess implements ResetInterface
     }
 
     /**
-     * Whether a key fits the host's own key column. ESCALATED_USER_KEY_TYPE
-     * does not tell: `uuid` stands for native UUID columns, which take no
-     * ULID, and for ULID columns alike.
+     * Whether a key can be looked up in the host's own key column.
+     * ESCALATED_USER_KEY_TYPE does not tell: `uuid` stands for native UUID
+     * columns, which take no ULID, and for ULID columns alike.
+     *
+     * Only PostgreSQL refuses a comparison with a value its column cannot
+     * hold; it has no unsigned integers. Elsewhere such a key finds no user,
+     * so it is let through, as is any key for a column with its own definition.
+     *
+     * @param ClassMetadata<object> $metadata
      */
-    private static function columnCanHold(EntityManagerInterface $manager, string $typeName, int|string $id): bool
+    private static function columnCanHold(EntityManagerInterface $manager, ClassMetadata $metadata, string $field, int|string $id): bool
     {
+        $typeName = (string) $metadata->getTypeOfField($field);
         if (!Type::hasType($typeName)) {
             return true;
         }
         $type = Type::getType($typeName);
-        $max = match (true) {
-            $type instanceof SmallIntType => 32767,
-            $type instanceof IntegerType => 2147483647,
-            $type instanceof BigIntType => \PHP_INT_MAX,
-            default => null,
-        };
-        if (null !== $max) {
-            return false !== filter_var($id, \FILTER_VALIDATE_INT, ['options' => ['min_range' => -$max, 'max_range' => $max]]);
-        }
-        if ($type instanceof GuidType) {
-            return 1 === preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', (string) $id);
+        $platform = $manager->getConnection()->getDatabasePlatform();
+        if ($platform instanceof PostgreSQLPlatform && null === (((array) $metadata->getFieldMapping($field))['columnDefinition'] ?? null)) {
+            $range = match (true) {
+                $type instanceof SmallIntType => [-32768, 32767],
+                $type instanceof IntegerType => [-2147483648, 2147483647],
+                $type instanceof BigIntType => [\PHP_INT_MIN, \PHP_INT_MAX],
+                default => null,
+            };
+            if (null !== $range) {
+                return false !== filter_var($id, \FILTER_VALIDATE_INT, ['options' => ['min_range' => $range[0], 'max_range' => $range[1]]]);
+            }
+            if ($type instanceof GuidType && 1 !== preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', (string) $id)) {
+                return false;
+            }
         }
         try {
-            $type->convertToDatabaseValue($id, $manager->getConnection()->getDatabasePlatform());
+            $type->convertToDatabaseValue($id, $platform);
 
             return true;
         } catch (ConversionException|\InvalidArgumentException|\TypeError) {

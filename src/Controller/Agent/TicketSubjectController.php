@@ -32,6 +32,7 @@ class TicketSubjectController extends AbstractController
 
         $type = $request->getPayload()->getString('type');
         $id = $request->getPayload()->getString('id');
+        $role = null === $request->getPayload()->get('role') ? null : $request->getPayload()->getString('role');
         if ('' === $type || '' === $id) {
             $this->addFlash('error', 'Subject type and id are required.');
 
@@ -42,7 +43,7 @@ class TicketSubjectController extends AbstractController
 
         try {
             $this->ticketSubjectService->assertApiTypeAllowed($type);
-            $this->ticketSubjectService->attach($ticket, $type, $id, $request->getPayload()->get('role'));
+            $this->ticketSubjectService->attach($ticket, $type, $id, $role);
         } catch (\InvalidArgumentException $e) {
             $this->addFlash('error', $e->getMessage());
 

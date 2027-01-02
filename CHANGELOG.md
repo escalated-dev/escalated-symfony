@@ -8,10 +8,10 @@
 - The widget's ticket and reply endpoints and the rating endpoint answer 422 when a field is not text or a number, or the subject or name is too long. They answered 500, or stored a rating of 1.
 - A new install with `ESCALATED_USER_KEY_TYPE` set to `uuid`, `string` or `bigint` gets user columns of that type, and `doctrine:schema:validate` passes. Most were created as integers. Existing installs: run `doctrine:migrations:diff` if `schema:validate` reports a difference.
 - Saved views made through `/agent/views` and the activity of a ticket split are stored under the agent's user key instead of the login name, which PostgreSQL refuses. Light agents get the light agent pages. Installs with UUID or string user keys: move existing saved views to the new key as [docs/getting-started.md](docs/getting-started.md#upgrading-from-0318-or-earlier-with-uuid-or-string-user-keys) describes.
-- Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked.
+- Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked. Numbers are read as text, as in a form, and a list is refused with 400.
 - The workflow log shows what became of an action that waited for a delay, and the error if it failed. Before, it showed only the delay.
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
-- Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type. They answered 500.
+- Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type or a view's JSON is not an object. They answered 500.
 - The customer, guest and admin ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs the `@escalated-dev/escalated` release after 0.12.16; older ones ignore the setting.
 
 ## [0.3.18] - 2026-12-30

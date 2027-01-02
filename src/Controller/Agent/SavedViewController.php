@@ -195,12 +195,14 @@ class SavedViewController extends AbstractController
     }
 
     /**
-     * The first field that a view cannot hold, such as a list for the name.
-     *
-     * @param array<string, mixed> $data
+     * The first field that a view cannot hold, such as a list for the name,
+     * or `body` when the JSON is not an object.
      */
-    private function wrongField(array $data): ?string
+    private function wrongField(mixed $data): ?string
     {
+        if (!\is_array($data)) {
+            return 'body';
+        }
         foreach (['name' => 255, 'sort_by' => 16, 'sort_dir' => 4, 'color' => 7, 'icon' => 32] as $field => $length) {
             if (isset($data[$field]) && (!\is_string($data[$field]) || mb_strlen($data[$field]) > $length)) {
                 return $field;

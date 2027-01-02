@@ -89,6 +89,8 @@ final class JsonTicketActionsTest extends EscalatedWebTestCase
             $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/split', ['reply_id' => $id]);
             self::assertResponseStatusCodeSame(422, (string) json_encode($id));
         }
+        $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/split', ['reply_id' => $this->replyId, 'subject' => str_repeat('a', 256)]);
+        self::assertResponseStatusCodeSame(422);
         self::assertSame(2, $em->getRepository(Ticket::class)->count([]));
 
         $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/subjects', ['type' => 'order', 'id' => true]);

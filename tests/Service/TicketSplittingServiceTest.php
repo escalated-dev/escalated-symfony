@@ -131,6 +131,20 @@ class TicketSplittingServiceTest extends TestCase
         $this->assertSame($tag, $newTicket->getTags()->first());
     }
 
+    public function testTheSubjectOfASplitFitsItsColumn(): void
+    {
+        $original = (new Ticket())->setSubject(str_repeat('é', 255))->setReference('ESC-00006');
+        $reply = (new Reply())->setTicket($original)->setBody('Content.');
+        $original->addReply($reply);
+
+        $subject = $this->splittingService->splitTicket($original, $reply, 1)->getSubject();
+        $this->assertSame(255, mb_strlen($subject));
+        $this->assertStringStartsWith('Split from ESC-00006: é', $subject);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->splittingService->splitTicket($original, $reply, 1, ['subject' => str_repeat('é', 256)]);
+    }
+
     public function testSplitTicketRejectsReplyFromDifferentTicket(): void
     {
         $original = new Ticket();

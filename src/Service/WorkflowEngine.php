@@ -184,9 +184,25 @@ class WorkflowEngine
             [$workflowId],
         );
         if (false !== $current) {
-            $error = 'failed' === $detail['status'] ? (($detail['error'] ?? '') ?: 'The action failed.') : null;
-            $this->logExecution($workflowId, (int) $ticket->getId(), $event ?? (string) $current, true, [$detail], $error, $startedAt);
+            $this->logExecution($workflowId, (int) $ticket->getId(), $event ?? (string) $current, true, [$detail], self::failure([$detail]), $startedAt);
         }
+    }
+
+    /**
+     * Why a run counts as failed: the errors of its failed actions, or null.
+     *
+     * @param list<array<string, string>> $details
+     */
+    private static function failure(array $details): ?string
+    {
+        $errors = [];
+        foreach ($details as $detail) {
+            if ('failed' === $detail['status']) {
+                $errors[] = ($detail['error'] ?? '') ?: 'The action failed.';
+            }
+        }
+
+        return [] === $errors ? null : implode("\n", $errors);
     }
 
     private function processWorkflow(array $workflow, Ticket $ticket, string $eventName): void
@@ -202,7 +218,7 @@ class WorkflowEngine
         try {
             $actions = \is_string($workflow['actions']) ? json_decode($workflow['actions'], true) : $workflow['actions'];
             $executed = $this->executeActions($actions ?? [], $ticket, (int) $workflow['id'], $eventName);
-            $this->logExecution((int) $workflow['id'], $ticket->getId(), $eventName, true, $executed, null, $startedAt);
+            $this->logExecution((int) $workflow['id'], $ticket->getId(), $eventName, true, $executed, self::failure($executed), $startedAt);
         } catch (\Throwable $e) {
             $this->logExecution((int) $workflow['id'], $ticket->getId(), $eventName, true, [], $e->getMessage(), $startedAt);
         }

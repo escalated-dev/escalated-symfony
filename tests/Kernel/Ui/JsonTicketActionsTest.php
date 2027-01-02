@@ -10,6 +10,7 @@ use Escalated\Symfony\Entity\SideConversation;
 use Escalated\Symfony\Entity\SideConversationReply;
 use Escalated\Symfony\Entity\Ticket;
 use Escalated\Symfony\Entity\TicketLink;
+use Escalated\Symfony\Entity\TicketSubjectLink;
 use Escalated\Symfony\Tests\Kernel\EscalatedWebTestCase;
 use Escalated\Symfony\Tests\Kernel\Fixtures\Entity\TestUser;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -23,7 +24,7 @@ final class JsonTicketActionsTest extends EscalatedWebTestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->client = static::clientWithSchema(['escalated' => ['user_class' => TestUser::class]]);
+        $this->client = static::clientWithSchema(['escalated' => ['user_class' => TestUser::class, 'ticket_subjects' => ['types' => ['order']]]]);
         $em = static::entityManager();
         $admin = new TestUser('admin@example.com', ['ROLE_ESCALATED_ADMIN']);
         $em->persist($admin);
@@ -63,5 +64,40 @@ final class JsonTicketActionsTest extends EscalatedWebTestCase
         $this->client->$send('POST', '/support/agent/tickets/ESC-1/split', ['reply_id' => $this->replyId, 'subject' => 'Split off']);
         self::assertResponseRedirects();
         self::assertNotNull($em->getRepository(Ticket::class)->findOneBy(['subject' => 'Split off']));
+    }
+
+    public function testNumbersInJsonAreReadAsText(): void
+    {
+        $em = static::entityManager();
+
+        $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/split', ['reply_id' => $this->replyId, 'subject' => 123]);
+        self::assertResponseRedirects();
+        self::assertNotNull($em->getRepository(Ticket::class)->findOneBy(['subject' => '123']));
+
+        $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/subjects', ['type' => 'order', 'id' => 5, 'role' => 7]);
+        self::assertResponseRedirects();
+        self::assertSame('7', $em->getRepository(TicketSubjectLink::class)->findOneBy(['subjectId' => '5'])?->getRole());
+
+        $this->client->jsonRequest('POST', '/support/agent/tickets/ESC-1/subjects', ['type' => 'order', 'id' => 6]);
+        self::assertNull($em->getRepository(TicketSubjectLink::class)->findOneBy(['subjectId' => '6'])?->getRole());
+    }
+
+    public function testListsAndBodiesThatAreNotAnObjectAreRefused(): void
+    {
+        $fields = [
+            '/support/admin/tickets/ESC-1/links' => ['target_reference', 'link_type'],
+            '/support/admin/tickets/ESC-1/side-conversations' => ['subject', 'channel', 'body'],
+            '/support/agent/tickets/ESC-1/split' => ['reply_id', 'subject'],
+            '/support/agent/tickets/ESC-1/subjects' => ['type', 'id', 'role'],
+        ];
+        $valid = ['target_reference' => 'ESC-2', 'link_type' => 'related', 'channel' => 'internal', 'body' => 'Text', 'reply_id' => $this->replyId, 'subject' => 'Text', 'type' => 'order', 'id' => '5'];
+        foreach ($fields as $url => $names) {
+            foreach ($names as $name) {
+                $this->client->jsonRequest('POST', $url, [$name => ['a', 'list']] + $valid);
+                self::assertResponseStatusCodeSame(400, $url.' '.$name);
+            }
+            $this->client->request('POST', $url, [], [], ['CONTENT_TYPE' => 'application/json'], 'true');
+            self::assertResponseStatusCodeSame(400, $url);
+        }
     }
 }

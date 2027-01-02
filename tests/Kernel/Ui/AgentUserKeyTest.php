@@ -81,6 +81,18 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         self::assertResponseStatusCodeSame(422);
     }
 
+    public function testASavedViewBodyThatIsNotAnObjectIsRefused(): void
+    {
+        $this->client->jsonRequest('POST', '/support/agent/views', ['name' => 'Mine']);
+        $id = $this->json()['data']['id'];
+        foreach (['true', '42', '"Mine"'] as $body) {
+            foreach (['POST' => '/support/agent/views', 'PATCH' => '/support/agent/views/'.$id] as $method => $url) {
+                $this->client->request($method, $url, [], [], ['CONTENT_TYPE' => 'application/json'], $body);
+                self::assertResponseStatusCodeSame(422, $method.' '.$body);
+            }
+        }
+    }
+
     public function testASavedViewOrderThatIsNotAListOfIdsIsRefused(): void
     {
         foreach (['1', [[1]], ['first' => 1]] as $order) {

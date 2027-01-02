@@ -7,6 +7,7 @@ namespace Escalated\Symfony\Security;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Doctrine\UserIdType;
 use Symfony\Component\Security\Core\User\UserInterface;
+use Symfony\Component\Uid\Ulid;
 use Symfony\Component\Uid\Uuid;
 
 /**
@@ -99,15 +100,15 @@ class UserKeyResolver
 
     /**
      * Whether a normalized key can be one of the host's: PostgreSQL refuses to
-     * compare an integer column with anything else, and Doctrine's UUID type
-     * throws on a value that is not a UUID.
+     * compare an integer column with anything else, and Doctrine's UUID and
+     * ULID types throw on a value that is neither.
      */
     public static function isPossible(int|string $key): bool
     {
         return match (UserIdType::keyType()) {
             'int' => \is_int($key) && abs($key) <= 2147483647,
             'bigint' => \is_int($key),
-            'uuid' => \is_string($key) && Uuid::isValid($key),
+            'uuid' => \is_string($key) && (Uuid::isValid($key) || Ulid::isValid($key)),
             default => true,
         };
     }

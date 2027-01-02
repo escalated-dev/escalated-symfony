@@ -60,6 +60,29 @@ final class RulesAssignStaffOnlyTest extends EscalatedKernelTestCase
         self::assertNull($this->assigneeAfter($engine, '', self::AGENT));
     }
 
+    #[DataProvider('engines')]
+    public function testAUlidKeyIsCheckedLikeAnyOther(string $engine): void
+    {
+        $agent = '01JABCDEFGHJKMNPQRSTVWXYZ0';
+        $previous = $_ENV['ESCALATED_USER_KEY_TYPE'] ?? null;
+        $_ENV['ESCALATED_USER_KEY_TYPE'] = 'uuid';
+        try {
+            self::ensureKernelShutdown();
+            self::bootKernel();
+            self::createSchema();
+            self::entityManager()->persist((new AgentProfile())->setUserId($agent));
+            self::entityManager()->flush();
+
+            self::assertSame($agent, $this->assigneeAfter($engine, $agent));
+            self::assertSame($agent, $this->assigneeAfter($engine, '01JABCDEFGHJKMNPQRSTVWXYZ1', $agent, 'ESC-2'));
+        } finally {
+            unset($_ENV['ESCALATED_USER_KEY_TYPE']);
+            if (null !== $previous) {
+                $_ENV['ESCALATED_USER_KEY_TYPE'] = $previous;
+            }
+        }
+    }
+
     public function testTheWorkflowLogSaysTheAssignmentFailed(): void
     {
         $this->assigneeAfter('workflow', (string) self::CUSTOMER);
@@ -117,10 +140,10 @@ final class RulesAssignStaffOnlyTest extends EscalatedKernelTestCase
         self::assertSame('success', $logs[1]->toArray()['status']);
     }
 
-    private function assigneeAfter(string $engine, string $value, ?int $before = null): int|string|null
+    private function assigneeAfter(string $engine, string $value, int|string|null $before = null, string $reference = 'ESC-1'): int|string|null
     {
         $em = self::entityManager();
-        $ticket = (new Ticket())->setSubject('Printer on fire')->setDescription('Help')->setReference('ESC-1');
+        $ticket = (new Ticket())->setSubject('Printer on fire')->setDescription('Help')->setReference($reference);
         $ticket->setStatus(Ticket::STATUS_OPEN);
         $ticket->setAssignedTo($before);
         $em->persist($ticket);
@@ -141,7 +164,7 @@ final class RulesAssignStaffOnlyTest extends EscalatedKernelTestCase
         }
 
         $em->clear();
-        $stored = $em->getRepository(Ticket::class)->findOneBy(['reference' => 'ESC-1']);
+        $stored = $em->getRepository(Ticket::class)->findOneBy(['reference' => $reference]);
         self::assertNotNull($stored);
 
         return $stored->getAssignedTo();

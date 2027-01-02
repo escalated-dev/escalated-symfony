@@ -154,7 +154,7 @@ The package is not on Packagist, so add the GitHub repository first (`composer u
 
 ```bash
 composer config repositories.escalated-symfony vcs https://github.com/escalated-dev/escalated-symfony.git
-composer require escalated-dev/escalated-symfony:^0.3.18
+composer require escalated-dev/escalated-symfony:^0.3.19
 composer require rompetomp/inertia-bundle
 php bin/console doctrine:migrations:migrate
 ```

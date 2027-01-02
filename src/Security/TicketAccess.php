@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace Escalated\Symfony\Security;
 
+use Doctrine\DBAL\Types\BigIntType;
+use Doctrine\DBAL\Types\ConversionException;
+use Doctrine\DBAL\Types\GuidType;
+use Doctrine\DBAL\Types\IntegerType;
+use Doctrine\DBAL\Types\SmallIntType;
+use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Escalated\Symfony\Contract\TicketAccessUserResolverInterface;
@@ -292,7 +298,11 @@ final class TicketAccess implements ResetInterface
         }
         // Scalar hydration is not used: host identities may implement custom role logic.
         $metadata = $manager->getClassMetadata($this->userClass);
-        $user = $manager->getRepository($this->userClass)->findOneBy([$metadata->getSingleIdentifierFieldName() => $id]);
+        $field = $metadata->getSingleIdentifierFieldName();
+        if ($manager instanceof EntityManagerInterface && !self::columnCanHold($manager, (string) $metadata->getTypeOfField($field), $id)) {
+            return null;
+        }
+        $user = $manager->getRepository($this->userClass)->findOneBy([$field => $id]);
         if ($user instanceof UserInterface) {
             $manager->refresh($user);
 
@@ -300,5 +310,37 @@ final class TicketAccess implements ResetInterface
         }
 
         return null;
+    }
+
+    /**
+     * Whether a key fits the host's own key column. ESCALATED_USER_KEY_TYPE
+     * does not tell: `uuid` stands for native UUID columns, which take no
+     * ULID, and for ULID columns alike.
+     */
+    private static function columnCanHold(EntityManagerInterface $manager, string $typeName, int|string $id): bool
+    {
+        if (!Type::hasType($typeName)) {
+            return true;
+        }
+        $type = Type::getType($typeName);
+        $max = match (true) {
+            $type instanceof SmallIntType => 32767,
+            $type instanceof IntegerType => 2147483647,
+            $type instanceof BigIntType => \PHP_INT_MAX,
+            default => null,
+        };
+        if (null !== $max) {
+            return false !== filter_var($id, \FILTER_VALIDATE_INT, ['options' => ['min_range' => -$max, 'max_range' => $max]]);
+        }
+        if ($type instanceof GuidType) {
+            return 1 === preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', (string) $id);
+        }
+        try {
+            $type->convertToDatabaseValue($id, $manager->getConnection()->getDatabasePlatform());
+
+            return true;
+        } catch (ConversionException|\InvalidArgumentException|\TypeError) {
+            return false;
+        }
     }
 }

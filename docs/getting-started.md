@@ -320,7 +320,9 @@ Earlier releases shipped one migration as `Escalated\Symfony\Migrations\Version2
 - **You created the tables some other way** (`doctrine:schema:update`, as the Docker demo used to). Record each already-applied bundle version with `doctrine:migrations:version 'Escalated\Symfony\Migrations\Version…' --add` before running `migrate`.
 - **You mapped `Escalated\Symfony\Migrations` to `vendor/escalated-dev/escalated-symfony/migrations` yourself.** You can remove that entry; it is now redundant.
 
-#### Upgrading from 0.3.18 or earlier with UUID or string user keys
+#### Upgrading saved views from 0.3.18 or earlier
+
+Do this if your user keys are UUIDs or strings, or if you use SQLite, whatever the key type: SQLite also keeps a login name in an integer column. Installs with integer keys on PostgreSQL, or on MySQL in its default strict mode, need nothing, because the database refused to store those views.
 
 Agents' saved views were stored under the login name (`getUserIdentifier()`), and are now stored under the user's primary key. If the two differ in your app, agents no longer see the private views they made until you move them to the new key. Back up the table. Use your own user table, key and login columns in the statements below.
 
@@ -343,7 +345,7 @@ WHERE user_id IN (SELECT email FROM app_user)
   AND user_id NOT IN (SELECT id FROM app_user);
 ```
 
-Views that already hold a key are left alone, so the update is safe to run again. Everywhere these statements read `id` from `app_user`, they must read the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL. Installs with integer keys need nothing.
+Views that already hold a key are left alone, so the update is safe to run again. Everywhere these statements read `id` from `app_user`, they must read the key as Escalated stores it, for example `BIN_TO_UUID(u.id)` for a `BINARY(16)` key on MySQL, or `u.id::text` for a `uuid` key on PostgreSQL.
 
 ### 4. Set up security
 

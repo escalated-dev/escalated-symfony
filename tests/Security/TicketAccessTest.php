@@ -28,6 +28,7 @@ final class TicketAccessTest extends TestCase
             foreach (['uuid', 'string'] as $type) {
                 $_ENV['ESCALATED_USER_KEY_TYPE'] = $type;
                 self::assertTrue(UserKeyResolver::isPossible('0b9f3a52-7c1d-4e8a-9f60-2d1c5e7a8b34'));
+                self::assertTrue(UserKeyResolver::isPossible('01JABCDEFGHJKMNPQRSTVWXYZ0'));
                 self::assertSame('string' === $type, UserKeyResolver::isPossible('customer@example.com'));
                 self::assertSame('string' === $type, UserKeyResolver::isPossible('42'));
             }

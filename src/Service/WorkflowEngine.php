@@ -162,6 +162,7 @@ class WorkflowEngine
                     $ticket,
                     $this->detail((string) ($actionData['type'] ?? ''), $result, $error),
                     $startedAt,
+                    $actionData['trigger_event'] ?? null,
                 );
             } catch (\Throwable $e) {
                 // Log and continue
@@ -174,15 +175,17 @@ class WorkflowEngine
      * gets a row of its own. A workflow deleted since has no log to write to.
      *
      * @param array<string, string> $detail
+     * @param string|null           $event  null for an action stored before the event was kept with it
      */
-    private function logDelayed(int $workflowId, Ticket $ticket, array $detail, \DateTimeImmutable $startedAt): void
+    private function logDelayed(int $workflowId, Ticket $ticket, array $detail, \DateTimeImmutable $startedAt, ?string $event): void
     {
-        $event = $this->em->getConnection()->fetchOne(
+        $current = $this->em->getConnection()->fetchOne(
             $this->sql('SELECT trigger_event FROM escalated_workflows WHERE id = ?'),
             [$workflowId],
         );
-        if (false !== $event) {
-            $this->logExecution($workflowId, (int) $ticket->getId(), (string) $event, true, [$detail], null, $startedAt);
+        if (false !== $current) {
+            $error = 'failed' === $detail['status'] ? (($detail['error'] ?? '') ?: 'The action failed.') : null;
+            $this->logExecution($workflowId, (int) $ticket->getId(), $event ?? (string) $current, true, [$detail], $error, $startedAt);
         }
     }
 
@@ -198,7 +201,7 @@ class WorkflowEngine
         $startedAt = new \DateTimeImmutable();
         try {
             $actions = \is_string($workflow['actions']) ? json_decode($workflow['actions'], true) : $workflow['actions'];
-            $executed = $this->executeActions($actions ?? [], $ticket, (int) $workflow['id']);
+            $executed = $this->executeActions($actions ?? [], $ticket, (int) $workflow['id'], $eventName);
             $this->logExecution((int) $workflow['id'], $ticket->getId(), $eventName, true, $executed, null, $startedAt);
         } catch (\Throwable $e) {
             $this->logExecution((int) $workflow['id'], $ticket->getId(), $eventName, true, [], $e->getMessage(), $startedAt);
@@ -286,7 +289,7 @@ class WorkflowEngine
      *
      * @return list<array{type: string, action_type: string, result: string, status: string, error?: string}>
      */
-    private function executeActions(array $actions, Ticket $ticket, int $workflowId): array
+    private function executeActions(array $actions, Ticket $ticket, int $workflowId, string $eventName): array
     {
         $executed = [];
         $actions = array_values($actions);
@@ -295,7 +298,7 @@ class WorkflowEngine
                 continue;
             }
             if ('delay' === ($action['type'] ?? null)) {
-                $this->scheduleDelayed(\array_slice($actions, $index), $ticket, $workflowId);
+                $this->scheduleDelayed(\array_slice($actions, $index), $ticket, $workflowId, $eventName);
                 $executed[] = $this->detail('delay', 'executed');
 
                 break;
@@ -332,7 +335,7 @@ class WorkflowEngine
     /**
      * @param list<mixed> $actions a `delay` followed by the actions it holds back
      */
-    private function scheduleDelayed(array $actions, Ticket $ticket, int $workflowId): void
+    private function scheduleDelayed(array $actions, Ticket $ticket, int $workflowId, string $eventName): void
     {
         $minutes = 0;
         foreach ($actions as $action) {
@@ -347,7 +350,7 @@ class WorkflowEngine
             $delayed = new DelayedAction();
             $delayed->setWorkflowId($workflowId);
             $delayed->setTicketId((int) $ticket->getId());
-            $delayed->setActionData($action);
+            $delayed->setActionData(['trigger_event' => $eventName] + $action);
             $delayed->setExecuteAt(new \DateTimeImmutable(sprintf('+%d minutes', $minutes)));
             $this->em->persist($delayed);
         }

@@ -36,7 +36,13 @@ class TicketSplitController extends AbstractController
             throw $this->createNotFoundException('Ticket not found.');
         }
 
-        $replyId = (int) $request->getPayload()->get('reply_id');
+        $replyId = $request->getPayload()->get('reply_id');
+        $replyId = \is_int($replyId) || \is_string($replyId)
+            ? filter_var($replyId, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]])
+            : false;
+        if (false === $replyId) {
+            return new JsonResponse(['error' => 'The reply_id must be the id of a reply.'], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
         $reply = $this->em->getRepository(Reply::class)->findOneBy(['id' => $replyId]);
         if (null === $reply) {
             throw $this->createNotFoundException('Reply not found.');

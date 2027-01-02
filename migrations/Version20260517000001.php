@@ -9,6 +9,7 @@ use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\DBAL\Schema\Table;
 use Escalated\Symfony\Doctrine\Migration\BundleMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260517000001 extends BundleMigration
 {
@@ -61,7 +62,7 @@ final class Version20260517000001 extends BundleMigration
 
         $agentSkills = new Table($this->table('agent_skills'));
         $agentSkills->addColumn('id', 'integer', ['autoincrement' => true]);
-        $agentSkills->addColumn('user_id', 'integer');
+        $agentSkills->addColumn('user_id', UserIdType::NAME);
         $agentSkills->addColumn('skill_id', 'integer');
         $agentSkills->addColumn('proficiency', 'smallint', ['default' => 3]);
         $agentSkills->addColumn('created_at', 'datetime_immutable');

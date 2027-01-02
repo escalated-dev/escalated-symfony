@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\BundleMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260407000001 extends BundleMigration
 {
@@ -22,7 +23,7 @@ final class Version20260407000001 extends BundleMigration
 
         $table = $schema->getTable($this->table('tickets'));
         $table->addColumn('snoozed_until', 'datetime_immutable', ['notnull' => false]);
-        $table->addColumn('snoozed_by', 'integer', ['notnull' => false]);
+        $table->addColumn('snoozed_by', UserIdType::NAME, ['notnull' => false]);
         $table->addColumn('status_before_snooze', 'string', ['length' => 32, 'notnull' => false]);
         $table->addIndex(['snoozed_until'], 'idx_ticket_snoozed_until');
     }

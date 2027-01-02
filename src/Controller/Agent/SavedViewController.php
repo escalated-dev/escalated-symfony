@@ -7,6 +7,7 @@ namespace Escalated\Symfony\Controller\Agent;
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\SavedView;
 use Escalated\Symfony\Repository\SavedViewRepository;
+use Escalated\Symfony\Security\UserKeyResolver;
 use Escalated\Symfony\Service\TicketService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -21,6 +22,7 @@ class SavedViewController extends AbstractController
         private readonly SavedViewRepository $viewRepository,
         private readonly TicketService $ticketService,
         private readonly EntityManagerInterface $em,
+        private readonly UserKeyResolver $userKeys,
     ) {
     }
 
@@ -29,7 +31,7 @@ class SavedViewController extends AbstractController
     {
         $this->denyAccessUnlessGranted('ESCALATED_AGENT');
 
-        $userId = $this->getUser()->getUserIdentifier();
+        $userId = $this->userKeys->require($this->getUser());
         $views = $this->viewRepository->findForUser($userId);
 
         $data = array_map(fn (SavedView $v) => [
@@ -54,7 +56,7 @@ class SavedViewController extends AbstractController
         $this->denyAccessUnlessGranted('ESCALATED_AGENT');
 
         $data = json_decode($request->getContent(), true) ?? [];
-        $userId = $this->getUser()->getUserIdentifier();
+        $userId = $this->userKeys->require($this->getUser());
 
         $view = new SavedView();
         $view->setName($data['name'] ?? 'Untitled View');
@@ -84,7 +86,7 @@ class SavedViewController extends AbstractController
             return $this->json(['error' => 'View not found.'], Response::HTTP_NOT_FOUND);
         }
 
-        $userId = $this->getUser()->getUserIdentifier();
+        $userId = $this->userKeys->require($this->getUser());
         if ($view->getUserId() !== $userId) {
             return $this->json(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
         }
@@ -131,7 +133,7 @@ class SavedViewController extends AbstractController
             return $this->json(['error' => 'View not found.'], Response::HTTP_NOT_FOUND);
         }
 
-        $userId = $this->getUser()->getUserIdentifier();
+        $userId = $this->userKeys->require($this->getUser());
         if ($view->getUserId() !== $userId) {
             return $this->json(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
         }
@@ -149,7 +151,7 @@ class SavedViewController extends AbstractController
 
         $data = json_decode($request->getContent(), true) ?? [];
         $order = $data['order'] ?? [];
-        $userId = $this->getUser()->getUserIdentifier();
+        $userId = $this->userKeys->require($this->getUser());
 
         foreach ($order as $position => $viewId) {
             $view = $this->viewRepository->find($viewId);
@@ -173,7 +175,7 @@ class SavedViewController extends AbstractController
             return $this->json(['error' => 'View not found.'], Response::HTTP_NOT_FOUND);
         }
 
-        $userId = $this->getUser()->getUserIdentifier();
+        $userId = $this->userKeys->require($this->getUser());
         if ($view->getUserId() !== $userId && !$view->isShared()) {
             return $this->json(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
         }

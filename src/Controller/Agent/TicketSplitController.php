@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Controller\Agent;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Escalated\Symfony\Entity\Reply;
+use Escalated\Symfony\Security\UserKeyResolver;
 use Escalated\Symfony\Service\TicketService;
 use Escalated\Symfony\Service\TicketSplittingService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -21,6 +22,7 @@ class TicketSplitController extends AbstractController
         private readonly TicketService $ticketService,
         private readonly TicketSplittingService $splittingService,
         private readonly EntityManagerInterface $em,
+        private readonly UserKeyResolver $userKeys,
     ) {
     }
 
@@ -50,7 +52,7 @@ class TicketSplitController extends AbstractController
             $newTicket = $this->splittingService->splitTicket(
                 $ticket,
                 $reply,
-                $this->getUser()->getUserIdentifier(),
+                $this->userKeys->require($this->getUser()),
                 $overrides,
             );
         } catch (\InvalidArgumentException $e) {

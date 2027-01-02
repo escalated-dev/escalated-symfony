@@ -354,7 +354,7 @@ class WorkflowEngine
         try {
             $done = match ($action['type'] ?? null) {
                 'change_status' => '' !== $text && $this->flushed(TicketStatusRepository::applyStatus($this->em, $ticket, $text)),
-                'assign_agent' => $this->flushed($ticket->setAssignedTo(UserKeyResolver::normalize(\is_string($value) ? trim($value) : $value))),
+                'assign_agent' => $this->assign($ticket, UserKeyResolver::normalize(\is_string($value) ? trim($value) : $value)),
                 'change_priority' => '' !== $text && $this->flushed($ticket->setPriority($text)),
                 'add_tag' => $this->addTag($ticket, $text),
                 'remove_tag' => $this->removeTag($ticket, $text),
@@ -372,6 +372,18 @@ class WorkflowEngine
 
             return 'failed';
         }
+    }
+
+    /**
+     * Staff only, as everywhere else a ticket is assigned. Null unassigns.
+     */
+    private function assign(Ticket $ticket, int|string|null $assignee): bool
+    {
+        if (null !== $assignee) {
+            $this->access?->assertAssignable($ticket, $assignee);
+        }
+
+        return $this->flushed($ticket->setAssignedTo($assignee));
     }
 
     private function flushed(mixed $unused): bool

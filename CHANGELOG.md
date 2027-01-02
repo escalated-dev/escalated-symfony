@@ -12,6 +12,7 @@
 - Linking and splitting tickets, side conversations and attaching a subject read a JSON body, which the shared pages send. Before, only form fields worked. Numbers are read as text, as in a form, and a list is refused with 400. Splitting answers 422 when `reply_id` is not a whole number.
 - The workflow log marks a run as failed, with the error, when one of its actions failed. Before, the run showed as a success.
 - The workflow log shows what became of an action that waited for a delay, under the event that started it, and marks the run as failed with the error if it failed. Before, it showed only the delay.
+- Splitting a ticket with a long subject shortens the subject of the new ticket to fit, and answers 422 when the subject given is longer than 255 characters. PostgreSQL and MySQL refused both with an error.
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
 - A saved view with a filter value the ticket list cannot apply, such as a department that is not an id, is refused with 422. One that is already stored no longer makes the agent's ticket list fail on PostgreSQL: the value is ignored.
 - `/agent/views/{id}/tickets` lists the tickets the agent inbox counts for the view. It ignored filters such as `open`, `unassigned` and `following`, and listed snoozed tickets.

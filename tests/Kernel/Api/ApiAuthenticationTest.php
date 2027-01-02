@@ -109,6 +109,8 @@ final class ApiAuthenticationTest extends EscalatedWebTestCase
         yield 'description as a list' => [['subject' => 'Hi', 'description' => ['x']], 'description'];
         yield 'priority as an object' => [['subject' => 'Hi', 'priority' => ['name' => 'low']], 'priority'];
         yield 'type as a number' => [['subject' => 'Hi', 'ticket_type' => 1], 'ticket_type'];
+        yield 'department that is not an id' => [['subject' => 'Hi', 'department_id' => 'billing'], 'department_id'];
+        yield 'requester no user can be' => [['subject' => 'Hi', 'requester_id' => 'jane@example.com'], 'requester_id'];
         yield 'metadata as text' => [['subject' => 'Hi', 'metadata' => 'x'], 'metadata'];
     }
 

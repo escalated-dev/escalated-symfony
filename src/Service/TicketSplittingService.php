@@ -38,6 +38,12 @@ class TicketSplittingService
         }
 
         $subject = $overrides['subject'] ?? sprintf('Split from %s: %s', $originalTicket->getReference(), $originalTicket->getSubject());
+        if (mb_strlen($subject) > 255) {
+            if (isset($overrides['subject'])) {
+                throw new \InvalidArgumentException('The subject may not be longer than 255 characters.');
+            }
+            $subject = mb_substr($subject, 0, 252).'...';
+        }
 
         $newTicketData = [
             'subject' => $subject,

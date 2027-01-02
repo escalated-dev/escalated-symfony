@@ -116,10 +116,12 @@ class TicketController extends AbstractController
                 return $field;
             }
         }
-        foreach (['requester_id', 'department_id'] as $field) {
-            if (isset($data[$field]) && !\is_int($data[$field]) && !\is_string($data[$field])) {
-                return $field;
-            }
+        if (isset($data['requester_id']) && !UserKeyResolver::isKey($data['requester_id'])) {
+            return 'requester_id';
+        }
+        $department = $data['department_id'] ?? null;
+        if (null !== $department && (\is_bool($department) || false === filter_var($department, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]))) {
+            return 'department_id';
         }
         if (isset($data['metadata']) && !\is_array($data['metadata'])) {
             return 'metadata';

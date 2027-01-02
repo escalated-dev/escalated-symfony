@@ -92,6 +92,7 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
         yield 'hours out of range' => [['filters' => ['updated_within_hours' => 99999]]];
         yield 'sort column as a list' => [['sort_by' => ['created_at']]];
         yield 'shared as a list' => [['is_shared' => ['yes']]];
+        yield 'position too large' => [['position' => 99999999999]];
         yield 'colour too long' => [['color' => '#00000000']];
     }
 
@@ -132,7 +133,7 @@ final class AgentUserKeyTest extends EscalatedWebTestCase
 
     public function testASavedViewOrderThatIsNotAListOfIdsIsRefused(): void
     {
-        foreach (['1', [[1]], ['first' => 1]] as $order) {
+        foreach (['1', [[1]], ['first' => 1], [99999999999], ['99999999999'], [99999999999 => 1]] as $order) {
             $this->client->jsonRequest('POST', '/support/agent/views/reorder', ['order' => $order]);
             self::assertResponseStatusCodeSame(422);
         }

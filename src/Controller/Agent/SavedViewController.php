@@ -161,7 +161,7 @@ class SavedViewController extends AbstractController
         $data = json_decode($request->getContent(), true) ?? [];
         $order = $data['order'] ?? [];
         $userId = $this->userKeys->require($this->getUser());
-        if (!\is_array($order) || $order !== array_filter($order, static fn ($id, $position): bool => \is_int($position) && (\is_int($id) || (\is_string($id) && ctype_digit($id))), \ARRAY_FILTER_USE_BOTH)) {
+        if (!\is_array($order) || $order !== array_filter($order, static fn ($id, $position): bool => self::fitsInteger($position) && (\is_int($id) || (\is_string($id) && ctype_digit($id))) && self::fitsInteger((int) $id), \ARRAY_FILTER_USE_BOTH)) {
             return $this->json(['error' => 'Invalid value.', 'errors' => ['order' => ['Invalid value.']]], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
@@ -197,6 +197,12 @@ class SavedViewController extends AbstractController
         return $this->json(['data' => $tickets]);
     }
 
+    /** Whether an INTEGER column can hold the value. */
+    private static function fitsInteger(mixed $value): bool
+    {
+        return \is_int($value) && abs($value) <= 2147483647;
+    }
+
     /**
      * The fields of a JSON object, or null for any other body.
      *
@@ -225,7 +231,7 @@ class SavedViewController extends AbstractController
                 return $field;
             }
         }
-        foreach (['filters' => 'is_array', 'is_shared' => 'is_bool', 'is_default' => 'is_bool', 'position' => 'is_int'] as $field => $check) {
+        foreach (['filters' => 'is_array', 'is_shared' => 'is_bool', 'is_default' => 'is_bool', 'position' => self::fitsInteger(...)] as $field => $check) {
             if (isset($data[$field]) && !$check($data[$field])) {
                 return $field;
             }

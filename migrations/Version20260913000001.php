@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\PrefixedMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 /**
  * The Automation, Macro and SavedView entities shipped without a migration, so
@@ -43,7 +44,7 @@ final class Version20260913000001 extends PrefixedMigration
             $macros->addColumn('description', 'text', ['notnull' => false]);
             $macros->addColumn('actions', 'json');
             $macros->addColumn('is_shared', 'boolean');
-            $macros->addColumn('created_by', 'integer', ['notnull' => false]);
+            $macros->addColumn('created_by', UserIdType::NAME, ['notnull' => false]);
             $macros->addColumn('created_at', 'datetime_immutable');
             $macros->addColumn('updated_at', 'datetime_immutable');
             $macros->setPrimaryKey(['id']);
@@ -53,7 +54,7 @@ final class Version20260913000001 extends PrefixedMigration
             $views = $schema->createTable($this->table('saved_views'));
             $views->addColumn('id', 'integer', ['autoincrement' => true]);
             $views->addColumn('name', 'string', ['length' => 255]);
-            $views->addColumn('user_id', 'integer');
+            $views->addColumn('user_id', UserIdType::NAME);
             $views->addColumn('filters', 'json');
             $views->addColumn('sort_by', 'string', ['length' => 16, 'notnull' => false]);
             $views->addColumn('sort_dir', 'string', ['length' => 4, 'notnull' => false]);

@@ -265,13 +265,14 @@ class TicketController extends AbstractController
 
         $data = json_decode($request->getContent(), true) ?? [];
         $user = $this->getUser();
+        $rating = $data['rating'] ?? null;
         $comment = $data['comment'] ?? null;
 
         try {
             $rating = $this->satisfactionRatings->rate(
                 $ticket,
-                (int) ($data['rating'] ?? 0),
-                null === $comment ? null : (string) $comment,
+                is_numeric($rating) ? (int) $rating : 0,
+                \is_string($comment) && '' !== $comment ? $comment : null,
                 null !== $user ? $user::class : null,
                 null !== $user ? $user->getUserIdentifier() : null,
             );

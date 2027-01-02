@@ -95,7 +95,7 @@ class InertiaDataSubscriber implements EventSubscriberInterface
         if ($user instanceof UserInterface) {
             try {
                 $profile = $this->em->getRepository(AgentProfile::class)
-                    ->findOneBy(['userId' => $user->getUserIdentifier()]);
+                    ->findOneBy(['userId' => $this->userKeys?->resolve($user) ?? $user->getUserIdentifier()]);
                 $data['agent_type'] = $profile?->getAgentType() ?? 'full';
             } catch (\Throwable) {
                 // Agent profiles table may not exist yet

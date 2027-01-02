@@ -201,6 +201,31 @@ final class WidgetApiContractTest extends EscalatedWebTestCase
         self::assertSame($body['message'], $body['error']);
     }
 
+    public function testTicketFieldsThatAreNotTextAreRefused(): void
+    {
+        $client = $this->client();
+        $valid = ['name' => 'Ada', 'email' => 'ada@example.com', 'subject' => 'Hi', 'description' => 'x'];
+
+        foreach ([['subject' => ['a']], ['subject' => ['a' => 'b']], ['subject' => '  '], ['subject' => str_repeat('a', 256)], ['name' => str_repeat('a', 256)], ['description' => ['a']]] as $bad) {
+            $this->ip = sprintf('2001:db8::%x:%x', random_int(1, 0xFFFF), random_int(1, 0xFFFF));
+            $client->request('POST', self::API.'/tickets', server: ['REMOTE_ADDR' => $this->ip, 'CONTENT_TYPE' => 'application/json'], content: (string) json_encode($bad + $valid + ['verification_id' => 'x', 'verification_code' => '12345678']));
+            self::assertSame(422, $this->code($client), (string) json_encode($bad));
+            self::assertStringContainsStringIgnoringCase((string) array_key_first($bad), json_decode((string) $client->getResponse()->getContent(), true)['message']);
+        }
+    }
+
+    public function testAReplyThatIsNotTextIsRefused(): void
+    {
+        $client = $this->client();
+        $created = $this->api($client, 'POST', '/tickets', ['name' => 'Ada', 'email' => 'ada@example.com', 'subject' => 'Hi', 'description' => 'x']);
+
+        foreach ([['a'], ['a' => 'b'], 5, true, '  '] as $body) {
+            $this->api($client, 'POST', '/tickets/'.$created['reference'].'/replies', ['body' => $body], $created['guest_access_token']);
+            self::assertSame(422, $this->code($client), (string) json_encode($body));
+        }
+        self::assertSame([], static::entityManager()->getRepository(Reply::class)->findAll());
+    }
+
     public function testRejectsAnUnknownDepartment(): void
     {
         $client = $this->client();

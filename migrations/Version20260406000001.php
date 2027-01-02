@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\PrefixedMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260406000001 extends PrefixedMigration
 {
@@ -56,7 +57,7 @@ final class Version20260406000001 extends PrefixedMigration
         // Agent Profiles
         $agentProfiles = $schema->createTable($this->table('agent_profiles'));
         $agentProfiles->addColumn('id', 'integer', ['autoincrement' => true]);
-        $agentProfiles->addColumn('user_id', 'integer');
+        $agentProfiles->addColumn('user_id', UserIdType::NAME);
         $agentProfiles->addColumn('agent_type', 'string', ['length' => 16, 'default' => 'full']);
         $agentProfiles->addColumn('max_tickets', 'integer', ['notnull' => false]);
         $agentProfiles->addColumn('created_at', 'datetime_immutable');
@@ -73,9 +74,9 @@ final class Version20260406000001 extends PrefixedMigration
         $tickets->addColumn('status', 'string', ['length' => 32, 'default' => 'open']);
         $tickets->addColumn('priority', 'string', ['length' => 16, 'default' => 'medium']);
         $tickets->addColumn('ticket_type', 'string', ['length' => 32, 'notnull' => false]);
-        $tickets->addColumn('requester_id', 'integer', ['notnull' => false]);
+        $tickets->addColumn('requester_id', UserIdType::NAME, ['notnull' => false]);
         $tickets->addColumn('requester_class', 'string', ['length' => 255, 'notnull' => false]);
-        $tickets->addColumn('assigned_to', 'integer', ['notnull' => false]);
+        $tickets->addColumn('assigned_to', UserIdType::NAME, ['notnull' => false]);
         $tickets->addColumn('department_id', 'integer', ['notnull' => false]);
         $tickets->addColumn('sla_policy_id', 'integer', ['notnull' => false]);
         $tickets->addColumn('guest_name', 'string', ['length' => 255, 'notnull' => false]);
@@ -105,7 +106,7 @@ final class Version20260406000001 extends PrefixedMigration
         $replies = $schema->createTable($this->table('replies'));
         $replies->addColumn('id', 'integer', ['autoincrement' => true]);
         $replies->addColumn('ticket_id', 'integer');
-        $replies->addColumn('author_id', 'integer', ['notnull' => false]);
+        $replies->addColumn('author_id', UserIdType::NAME, ['notnull' => false]);
         $replies->addColumn('author_class', 'string', ['length' => 255, 'notnull' => false]);
         $replies->addColumn('body', 'text');
         $replies->addColumn('is_internal_note', 'boolean', ['default' => false]);
@@ -132,7 +133,7 @@ final class Version20260406000001 extends PrefixedMigration
         $activities->addColumn('id', 'integer', ['autoincrement' => true]);
         $activities->addColumn('ticket_id', 'integer');
         $activities->addColumn('type', 'string', ['length' => 32]);
-        $activities->addColumn('causer_id', 'integer', ['notnull' => false]);
+        $activities->addColumn('causer_id', UserIdType::NAME, ['notnull' => false]);
         $activities->addColumn('causer_class', 'string', ['length' => 255, 'notnull' => false]);
         $activities->addColumn('properties', 'json', ['notnull' => false]);
         $activities->addColumn('created_at', 'datetime_immutable');

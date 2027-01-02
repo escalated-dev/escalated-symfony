@@ -6,6 +6,7 @@ namespace Escalated\Symfony\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
 use Escalated\Symfony\Doctrine\Migration\BundleMigration;
+use Escalated\Symfony\Doctrine\UserIdType;
 
 final class Version20260409000001 extends BundleMigration
 {
@@ -150,7 +151,7 @@ final class Version20260409000001 extends BundleMigration
         // Two Factors
         $tf = $schema->createTable($this->table('two_factors'));
         $tf->addColumn('id', 'integer', ['autoincrement' => true]);
-        $tf->addColumn('user_id', 'integer');
+        $tf->addColumn('user_id', UserIdType::NAME);
         $tf->addColumn('method', 'string', ['length' => 32, 'default' => 'totp']);
         $tf->addColumn('secret', 'string', ['length' => 255, 'notnull' => false]);
         $tf->addColumn('recovery_codes', 'json', ['notnull' => false]);

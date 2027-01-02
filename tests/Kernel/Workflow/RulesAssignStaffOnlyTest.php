@@ -90,6 +90,31 @@ final class RulesAssignStaffOnlyTest extends EscalatedKernelTestCase
         self::assertSame('ticket.created', $log?->getTriggerEvent());
         self::assertSame('failed', $log->getActionsExecuted()[0]['status']);
         self::assertNotEmpty($log->getActionsExecuted()[0]['error']);
+        self::assertSame('failed', $log->toArray()['status']);
+        self::assertSame($log->getActionsExecuted()[0]['error'], $log->toArray()['error_message']);
+    }
+
+    public function testADelayedActionIsLoggedUnderTheEventThatScheduledIt(): void
+    {
+        $em = self::entityManager();
+        $ticket = (new Ticket())->setSubject('Printer on fire')->setReference('ESC-1');
+        $workflow = (new Workflow())->setName('Assign later')->setTriggerEvent('ticket.created')->setConditions([])
+            ->setActions([['type' => 'delay', 'value' => 0], ['type' => 'assign_agent', 'value' => (string) self::AGENT]])->setIsActive(true);
+        $em->persist($workflow);
+        $em->flush();
+        // Saving the ticket runs the workflow.
+        $em->persist($ticket);
+        $em->flush();
+        $workflow->setTriggerEvent('reply.created');
+        $em->flush();
+
+        self::getContainer()->get(WorkflowEngine::class)->processDelayedActions();
+
+        self::assertSame(self::AGENT, $ticket->getAssignedTo());
+        $logs = $em->getRepository(WorkflowLog::class)->findBy([], ['id' => 'ASC']);
+        self::assertCount(2, $logs);
+        self::assertSame('ticket.created', $logs[1]->getTriggerEvent());
+        self::assertSame('success', $logs[1]->toArray()['status']);
     }
 
     private function assigneeAfter(string $engine, string $value, ?int $before = null): int|string|null

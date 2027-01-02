@@ -15,7 +15,6 @@
 - Splitting a ticket with a long subject shortens the subject of the new ticket to fit, and answers 422 when the subject given is longer than 255 characters. PostgreSQL and MySQL refused both with an error.
 - Creating or changing a ticket through the API answers 422 when the subject is missing or a field has the wrong type. It answered 500.
 - A saved view with a filter value the ticket list cannot apply, such as a department that is not an id, is refused with 422. One that is already stored no longer makes the agent's ticket list fail on PostgreSQL: the value is ignored.
-- `/agent/views/{id}/tickets` lists the tickets the agent inbox counts for the view. It ignored filters such as `open`, `unassigned` and `following`, and listed snoozed tickets.
 - Saving or reordering agent views and sending a chat message answer 422 when a field has the wrong type or the body of a view is not a JSON object. They answered 500, or saved a view with default values.
 - The customer, guest and admin ticket forms no longer offer a file field, because the bundle does not store files from them. Before, the files were dropped without a message. This needs the `@escalated-dev/escalated` release after 0.12.16; older ones ignore the setting.
 

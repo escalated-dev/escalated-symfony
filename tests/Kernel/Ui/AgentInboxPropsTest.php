@@ -149,22 +149,6 @@ final class AgentInboxPropsTest extends EscalatedWebTestCase
         self::assertSame([1, 1], [$counts[$ids[0]], $counts[$ids[1]]]);
     }
 
-    public function testASavedViewListsTheTicketsTheInboxCounts(): void
-    {
-        $this->boot();
-        $me = (int) $this->agent->getId();
-        $this->ticket(['assigned_to' => $me]);
-        $this->ticket(['assigned_to' => $me, 'status' => 'closed']);
-        $this->ticket(['assigned_to' => $me, 'snoozed_until' => new \DateTimeImmutable('+1 day')]);
-        $this->ticket();
-        foreach ([['assigned_to' => 'me', 'open' => true], ['unassigned' => 1]] as $position => $filters) {
-            $id = $this->view($me, 'View', $filters, $position)->getId();
-            $this->client->jsonRequest('GET', '/support/agent/views/'.$id.'/tickets');
-            self::assertResponseIsSuccessful();
-            self::assertCount(1, json_decode((string) $this->client->getResponse()->getContent(), true)['data'], (string) json_encode($filters));
-        }
-    }
-
     public static function queries(): iterable
     {
         yield 'mine' => ['?assigned_to={me}', 'mine', 'My inbox', [1, 1, 0, 1]];

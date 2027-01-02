@@ -130,6 +130,25 @@ final class AgentInboxPropsTest extends EscalatedWebTestCase
         self::assertCount(1, json_decode((string) $this->client->getResponse()->getContent(), true)['data']);
     }
 
+    public function testAnIdWithLeadingZerosStillFilters(): void
+    {
+        $this->boot();
+        $em = static::entityManager();
+        $em->persist($billing = (new Department())->setName('Billing')->setSlug('billing'));
+        $em->flush();
+        $me = (int) $this->agent->getId();
+        $this->ticket(['department' => $billing, 'assigned_to' => $me]);
+        $this->ticket();
+        $ids = [
+            $this->view($me, 'Billing', ['department_id' => '00'.$billing->getId()], 0)->getId(),
+            $this->view($me, 'Mine', ['assigned_to' => '00'.$me], 1)->getId(),
+        ];
+
+        $counts = array_column($this->visit('/support/agent/tickets')['props']['inbox']['views'], 'count', 'id');
+
+        self::assertSame([1, 1], [$counts[$ids[0]], $counts[$ids[1]]]);
+    }
+
     public static function queries(): iterable
     {
         yield 'mine' => ['?assigned_to={me}', 'mine', 'My inbox', [1, 1, 0, 1]];

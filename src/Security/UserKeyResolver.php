@@ -119,7 +119,7 @@ class UserKeyResolver
     public static function isPossible(int|string $key): bool
     {
         return match (UserIdType::keyType()) {
-            'int' => \is_int($key) && abs($key) <= 2147483647,
+            'int' => \is_int($key) && $key >= -2147483648 && $key <= 2147483647,
             'bigint' => \is_int($key),
             'uuid' => \is_string($key) && (Uuid::isValid($key) || Ulid::isValid($key)),
             default => true,

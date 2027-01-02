@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Escalated\Symfony\Tests\Security;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\MySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
@@ -40,6 +43,9 @@ final class TicketAccessTest extends TestCase
                 self::assertSame('string' === $type, UserKeyResolver::isPossible('customer@example.com'));
                 self::assertSame('string' === $type, UserKeyResolver::isPossible('42'));
             }
+            $_ENV['ESCALATED_USER_KEY_TYPE'] = 'int';
+            self::assertTrue(UserKeyResolver::isPossible(-2147483648));
+            self::assertFalse(UserKeyResolver::isPossible(2147483648));
         } finally {
             unset($_ENV['ESCALATED_USER_KEY_TYPE']);
             if (null !== $previous) {
@@ -48,7 +54,7 @@ final class TicketAccessTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{string, int|string, bool}> */
+    /** @return iterable<string, array{0: string, 1: int|string, 2: bool, 3?: AbstractPlatform, 4?: array<string, mixed>}> */
     public static function hostKeys(): iterable
     {
         $ulid = '01JABCDEFGHJKMNPQRSTVWXYZ0';
@@ -62,11 +68,18 @@ final class TicketAccessTest extends TestCase
         yield 'integer column, number' => ['integer', '7', true];
         yield 'integer column, ULID' => ['integer', $ulid, false];
         yield 'integer column, number too large' => ['integer', 2147483648, false];
+        yield 'integer column, smallest number' => ['integer', -2147483648, true];
+        yield 'smallint column, smallest number' => ['smallint', -32768, true];
+        yield 'integer column with its own definition' => ['integer', 3000000000, true, new PostgreSQLPlatform(), ['columnDefinition' => 'BIGINT']];
+        yield 'unsigned integer column on MySQL' => ['integer', 3000000000, true, new MySQLPlatform(), ['options' => ['unsigned' => true]]];
+        yield 'integer column on SQLite' => ['integer', 3000000000, true, new SQLitePlatform()];
+        yield 'guid column on MySQL, ULID' => ['guid', $ulid, true, new MySQLPlatform()];
         yield 'bigint column, large number' => ['bigint', 2147483648, true];
     }
 
+    /** @param array<string, mixed> $mapping */
     #[DataProvider('hostKeys')]
-    public function testOnlyAKeyTheHostColumnCanHoldIsLookedUp(string $type, int|string $key, bool $queried): void
+    public function testOnlyAKeyTheHostColumnCanHoldIsLookedUp(string $type, int|string $key, bool $queried, AbstractPlatform $platform = new PostgreSQLPlatform(), array $mapping = []): void
     {
         foreach (['ulid' => UlidType::class, 'uuid' => UuidType::class] as $name => $class) {
             if (!Type::hasType($name)) {
@@ -74,11 +87,11 @@ final class TicketAccessTest extends TestCase
             }
         }
         $metadata = new ClassMetadata(TestUser::class);
-        $metadata->mapField(['fieldName' => 'id', 'type' => $type, 'id' => true]);
+        $metadata->mapField(['fieldName' => 'id', 'type' => $type, 'id' => true] + $mapping);
         $users = $this->createMock(EntityRepository::class);
         $users->expects($queried ? self::once() : self::never())->method('findOneBy')->with(['id' => $key])->willReturn(null);
         $connection = $this->createMock(Connection::class);
-        $connection->method('getDatabasePlatform')->willReturn(new PostgreSQLPlatform());
+        $connection->method('getDatabasePlatform')->willReturn($platform);
         $em = $this->createMock(EntityManagerInterface::class);
         $em->method('getClassMetadata')->willReturn($metadata);
         $em->method('getRepository')->willReturn($users);
